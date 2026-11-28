@@ -28,6 +28,15 @@
     subscribeAiMemory,
     updateTraderMandate
   } from '../ai/memory';
+  import {
+    buildPrepSessionPrompt,
+    detectActiveTradingSession,
+    dismissWatchdogAlert,
+    getWatchdogSnapshot,
+    subscribeWatchdog,
+    type WatchdogAlert,
+    type WatchdogState
+  } from '../ai/watchdog';
   import { renderMarkdown } from '../ai/markdown';
   import { saveAiAnalysisToPlaybook } from '../playbook/store';
   import { openSavedStrategy, openStrategyFromAi } from '../strategy/store';
@@ -98,6 +107,7 @@
   let modelMenuOpen = $state(false);
   let mandateOpen = $state(false);
   let traderMemory = $state<AiTraderMemory>(getAiMemorySnapshot());
+  let watchdogState = $state<WatchdogState>(getWatchdogSnapshot());
   let newMemoryText = $state('');
   let copiedMsgId = $state<string | null>(null);
   let savedNoteMsgId = $state<string | null>(null);
@@ -146,9 +156,20 @@
     `What's the latest on ${activeSymbol || 'XAUUSD'}?`
   ]);
 
+  const currentSessionLabel = $derived(detectActiveTradingSession());
+  const prepRightPaneMode = $derived(traderMemory.mandate.prepRightPaneMode ?? 'same_m15');
+  const prepSubtitle = $derived(
+    prepRightPaneMode === 'top_setup_m15'
+      ? `2-Chart Split (${activeSymbol || 'XAUUSD'} 1h | Top OANDA 15m) + Levels & Calendar`
+      : `2-Chart Split (${activeSymbol || 'XAUUSD'} 1h | 15m) + Levels & Calendar`
+  );
+
   onMount(() => {
     const unsubMemory = subscribeAiMemory((m) => {
       traderMemory = m;
+    });
+    const unsubWatchdog = subscribeWatchdog((w) => {
+      watchdogState = w;
     });
     void loadAiChats().then((loaded) => {
       chats = loaded;
@@ -177,6 +198,7 @@
     window.addEventListener('keydown', onKeyDown);
     return () => {
       unsubMemory();
+      unsubWatchdog();
       activeAbort?.abort();
       if (scrollRafId !== null) {
         cancelAnimationFrame(scrollRafId);
@@ -186,6 +208,24 @@
       window.removeEventListener('keydown', onKeyDown);
     };
   });
+
+  function runPrepSession() {
+    if (isStreaming) return;
+    mandateOpen = false;
+    activeChatId = null;
+    const prompt = buildPrepSessionPrompt(
+      activeSymbol || 'XAUUSD',
+      activeFullSymbol || `OANDA:${activeSymbol || 'XAUUSD'}`,
+      prepRightPaneMode
+    );
+    void sendPrompt(prompt);
+  }
+
+  function handleWatchdogBrief(alert: WatchdogAlert) {
+    dismissWatchdogAlert(alert.id);
+    mandateOpen = false;
+    void sendPrompt(alert.prompt);
+  }
 
   function handleAddMemoryRule() {
     const txt = newMemoryText.trim();
@@ -953,10 +993,23 @@
 
       <div class="subheader-right">
         <button
+          class="prep-sub-btn"
+          type="button"
+          disabled={isStreaming}
+          title={`1-Click ${currentSessionLabel} Prep: ${prepSubtitle}`}
+          onclick={runPrepSession}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8.75 1.75 3.5 9h4.25l-.5 5.25L12.5 7H8.25l.5-5.25Z" />
+          </svg>
+          <span>Prep</span>
+        </button>
+
+        <button
           class="mandate-btn"
           class:active={mandateOpen}
           type="button"
-          title="Configure Trader Risk Mandate & Persistent AI Memory"
+          title="Configure Trader Risk Mandate, Session Prep & Macro Watchdog"
           onclick={() => (mandateOpen = !mandateOpen)}
         >
           <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -1077,6 +1130,46 @@
           </label>
         </div>
 
+        <div class="mdr-session-section">
+          <div class="mdr-row-split">
+            <span class="mdr-mem-label">Prep Session Right Pane (2-Chart Split)</span>
+            <div class="mdr-seg">
+              <button
+                type="button"
+                class:active={prepRightPaneMode === 'same_m15'}
+                onclick={() => updateTraderMandate({ prepRightPaneMode: 'same_m15' })}
+              >
+                Same Symbol 15m
+              </button>
+              <button
+                type="button"
+                class:active={prepRightPaneMode === 'top_setup_m15'}
+                onclick={() => updateTraderMandate({ prepRightPaneMode: 'top_setup_m15' })}
+              >
+                Top OANDA 15m
+              </button>
+            </div>
+          </div>
+
+          <label class="mdr-toggle-row">
+            <input
+              type="checkbox"
+              checked={traderMemory.mandate.watchdogEnabled !== false}
+              onchange={(e) =>
+                updateTraderMandate({
+                  watchdogEnabled: (e.currentTarget as HTMLInputElement).checked
+                })}
+            />
+            <span class="mdr-toggle-text">
+              <strong>Macro Catalyst Watchdog</strong>
+              <span>T-{traderMemory.mandate.avoidRedFolderMinutes}m red-folder heads-up & post-release prints</span>
+            </span>
+          </label>
+          {#if watchdogState.nextTodayEvent}
+            <div class="mdr-next-event">Next today ({activeSymbol || 'XAUUSD'}): {watchdogState.nextTodayEvent}</div>
+          {/if}
+        </div>
+
         <div class="mdr-mem-section">
           <div class="mdr-mem-label">Persistent Rules & Lessons (enforced on every prompt)</div>
           <div class="mdr-mem-add">
@@ -1119,6 +1212,37 @@
       </div>
     {/if}
 
+    {#if watchdogState.alerts.length > 0}
+      <div class="watchdog-strip">
+        {#each watchdogState.alerts as wAlert (wAlert.id)}
+          <div class="wd-item" class:print={wAlert.kind === 'release_print'}>
+            <div class="wd-main">
+              <span class="wd-title">
+                {wAlert.kind === 'release_print' ? '⚡' : '⚠'} {wAlert.headline}
+              </span>
+              <span class="wd-detail">{wAlert.detail}</span>
+            </div>
+            <button
+              class="wd-cta"
+              type="button"
+              disabled={isStreaming}
+              onclick={() => handleWatchdogBrief(wAlert)}
+            >
+              {wAlert.ctaLabel}
+            </button>
+            <button
+              class="wd-dismiss"
+              type="button"
+              aria-label="Dismiss catalyst alert"
+              onclick={() => dismissWatchdogAlert(wAlert.id)}
+            >
+              ×
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     <!-- Main scrollable body -->
     <div
       bind:this={messagesEl}
@@ -1130,6 +1254,24 @@
       {#if messages.length === 0}
         <div class="empty-stage">
           <h2 class="greeting">Hi trader, the charts are always waiting. How can I help?</h2>
+
+          <button
+            class="prep-hero-btn"
+            type="button"
+            disabled={isStreaming}
+            onclick={runPrepSession}
+          >
+            <span class="ph-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16">
+                <path d="M8.75 1.75 3.5 9h4.25l-.5 5.25L12.5 7H8.25l.5-5.25Z" />
+              </svg>
+            </span>
+            <span class="ph-text">
+              <span class="ph-title">Prep {currentSessionLabel} Desk</span>
+              <span class="ph-sub">{prepSubtitle}</span>
+            </span>
+          </button>
+
           <div class="suggestions">
             {#each SUGGESTIONS as prompt (prompt)}
               <button
@@ -3847,5 +3989,268 @@
     font-size: 11px;
     color: var(--ai-secondary);
     line-height: 1.35;
+  }
+
+  /* Phase 3: 1-Click Prep Session + Macro Watchdog UI */
+  .prep-sub-btn {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid rgba(41, 98, 255, 0.42);
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: #2962ff;
+    background: rgba(41, 98, 255, 0.1);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 140ms ease, opacity 140ms ease;
+  }
+
+  .prep-sub-btn svg {
+    width: 12px;
+    height: 12px;
+    fill: currentColor;
+    stroke: none;
+  }
+
+  .prep-sub-btn:hover:not(:disabled) {
+    background: rgba(41, 98, 255, 0.18);
+  }
+
+  .prep-sub-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .prep-hero-btn {
+    width: 100%;
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(41, 98, 255, 0.36);
+    background: linear-gradient(135deg, rgba(41, 98, 255, 0.12), rgba(124, 92, 255, 0.1));
+    color: var(--ai-text);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+    transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+  }
+
+  .prep-hero-btn:hover:not(:disabled) {
+    border-color: rgba(41, 98, 255, 0.62);
+    background: linear-gradient(135deg, rgba(41, 98, 255, 0.18), rgba(124, 92, 255, 0.15));
+  }
+
+  .prep-hero-btn:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  .prep-hero-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .ph-icon {
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+    border-radius: 8px;
+    background: #2962ff;
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+  }
+
+  .ph-icon svg {
+    width: 14px;
+    height: 14px;
+    fill: currentColor;
+  }
+
+  .ph-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .ph-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ai-text);
+    line-height: 1.2;
+  }
+
+  .ph-sub {
+    font-size: 11px;
+    color: var(--ai-secondary);
+    line-height: 1.3;
+  }
+
+  .mdr-session-section {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    border-top: 1px solid var(--ai-border-soft);
+    padding-top: 8px;
+  }
+
+  .mdr-row-split {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .mdr-seg {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--ai-chip-bg);
+  }
+
+  .mdr-seg button {
+    height: 24px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--ai-secondary);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .mdr-seg button.active {
+    background: var(--ai-option-selected-bg);
+    color: var(--ai-option-selected-text);
+  }
+
+  .mdr-toggle-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    cursor: pointer;
+  }
+
+  .mdr-toggle-row input {
+    margin-top: 2px;
+    accent-color: #2962ff;
+  }
+
+  .mdr-toggle-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    font-size: 11px;
+    color: var(--ai-secondary);
+  }
+
+  .mdr-toggle-text strong {
+    color: var(--ai-text);
+    font-weight: 600;
+  }
+
+  .mdr-next-event {
+    font-size: 10.5px;
+    color: #d97706;
+    font-weight: 500;
+    padding: 4px 7px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.1);
+  }
+
+  .watchdog-strip {
+    margin: 2px 14px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .wd-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(245, 158, 11, 0.36);
+    background: rgba(245, 158, 11, 0.1);
+    font-size: 11.5px;
+  }
+
+  .wd-item.print {
+    border-color: rgba(41, 98, 255, 0.38);
+    background: rgba(41, 98, 255, 0.1);
+  }
+
+  .wd-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .wd-title {
+    font-weight: 700;
+    color: var(--ai-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .wd-detail {
+    font-size: 10.5px;
+    color: var(--ai-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .wd-cta {
+    height: 23px;
+    padding: 0 8px;
+    flex: 0 0 auto;
+    border: 0;
+    border-radius: 5px;
+    background: #2962ff;
+    color: #ffffff;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .wd-cta:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .wd-dismiss {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ai-secondary);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+
+  .wd-dismiss:hover {
+    color: var(--ai-text);
+    background: var(--ai-option-hover);
   }
 </style>

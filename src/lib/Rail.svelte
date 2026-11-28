@@ -1,7 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { AgentHostCallbacks, ChartDeskPatch } from './ai/actionBus';
-  import type { PendingRangeAnalysisRequest } from './ai/types';
+  import { getAiMemorySnapshot, subscribeAiMemory } from './ai/memory';
+  import type { AiTraderMemory, PendingRangeAnalysisRequest } from './ai/types';
+  import {
+    configureMacroWatchdog,
+    getWatchdogSnapshot,
+    stopMacroWatchdog,
+    subscribeWatchdog,
+    type WatchdogState
+  } from './ai/watchdog';
   import AiPanel from './panels/AiPanel.svelte';
   import AlertsPanel from './panels/AlertsPanel.svelte';
   import CalendarPanel from './panels/CalendarPanel.svelte';
@@ -149,6 +157,8 @@
   let radarWatchEnabled = $state(true);
   let radarReadyCount = $state(0);
   let radarTopSetupLabel = $state<string | null>(null);
+  let aiMemory = $state<AiTraderMemory>(getAiMemorySnapshot());
+  let watchdogState = $state<WatchdogState>(getWatchdogSnapshot());
 
   const activeLayoutDef = $derived(getLayoutById(layoutId));
 
@@ -195,6 +205,12 @@
   }
 
   onMount(() => {
+    const unsubMem = subscribeAiMemory((m) => {
+      aiMemory = m;
+    });
+    const unsubWatchdog = subscribeWatchdog((w) => {
+      watchdogState = w;
+    });
     const hasLocal =
       typeof localStorage !== 'undefined' && localStorage.getItem(RAIL_STORAGE_KEY) !== null;
     if (!hasLocal) {
@@ -213,6 +229,20 @@
     }
     void loadDislocationState().then((st) => {
       radarWatchEnabled = st.watchAlertsEnabled;
+    });
+    return () => {
+      unsubMem();
+      unsubWatchdog();
+      stopMacroWatchdog();
+    };
+  });
+
+  $effect(() => {
+    configureMacroWatchdog({
+      enabled: aiMemory.mandate.watchdogEnabled !== false,
+      activeSymbol,
+      activeInterval,
+      windowMins: aiMemory.mandate.avoidRedFolderMinutes
     });
   });
 
@@ -523,17 +553,22 @@
   </button>
 
   <button
-    class="rail-button"
+    class="rail-button radar-rail-btn"
     class:active={active === 'ai'}
     type="button"
     aria-label="AI"
-    title="AI"
+    title={watchdogState.alerts.length > 0
+      ? `AI Copilot — ${watchdogState.alerts[0].headline}`
+      : 'AI Copilot'}
     aria-pressed={active === 'ai'}
     onclick={() => select('ai')}
   >
     <svg viewBox="0 0 20 20" aria-hidden="true">
       <path d="M10 2.75c.65 4.2 3.05 6.6 7.25 7.25-4.2.65-6.6 3.05-7.25 7.25-.65-4.2-3.05-6.6-7.25-7.25 4.2-.65 6.6-3.05 7.25-7.25Z" />
     </svg>
+    {#if watchdogState.alerts.length > 0}
+      <span class="ai-watchdog-dot" aria-hidden="true"></span>
+    {/if}
   </button>
 
   <button
@@ -755,6 +790,21 @@
   }
 
   .rail.light .radar-alert-dot {
+    box-shadow: 0 0 0 2px #ffffff;
+  }
+
+  .ai-watchdog-dot {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f59e0b;
+    box-shadow: 0 0 0 2px var(--dark-bg-base);
+  }
+
+  .rail.light .ai-watchdog-dot {
     box-shadow: 0 0 0 2px #ffffff;
   }
 </style>

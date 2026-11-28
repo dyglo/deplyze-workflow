@@ -1144,8 +1144,9 @@ STRICT OPERATING RULES:
 1. NEVER invent prices, indicator values, alert IDs, or position IDs — fetch them via tools or read them from WORKSPACE SNAPSHOT first!
 2. If you need market data BEFORE deciding what actions/alerts/orders to emit, set "done": false and issue your "toolCalls" first! On the next turn after seeing the tool results, emit your "clientActions" / "approvalCards" and set "done": true.
 3. When the user asks to plan/stage/size a paper trade or order, ALWAYS call "audit_risk_and_sizing" (with real livePrice from ACTIVE CHART or get_symbol_dossier) AND ALWAYS emit a "stage_paper_order" approvalCard on your final turn so the trader gets the 1-click ticket (even if there are warnings — warnings are displayed inside the card!).
-4. For pure Q&A where no workspace mutation was requested, keep "clientActions": [] and "approvalCards": [].
-5. Be efficient: batch independent read tools in parallel on Turn 1, and finish in 1–2 tool rounds whenever possible.`;
+4. When running a "Prep my ... desk" session workflow: ALWAYS use "2-vertical" in-place ("openInNewTab": false), keep "plot_chart_levels" crisp and minimal (3 to 4 highest-conviction levels max), NEVER emit "manage_watchlist", and save one concise 5-line Session Game Plan note.
+5. For pure Q&A where no workspace mutation was requested, keep "clientActions": [] and "approvalCards": [].
+6. Be efficient: batch independent read tools in parallel on Turn 1, and finish in 1–2 tool rounds whenever possible.`;
 
 export interface AgentOrchestrationResult {
   ranAgent: boolean;

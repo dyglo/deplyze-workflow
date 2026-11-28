@@ -13,7 +13,9 @@ export const DEFAULT_TRADER_MANDATE: AiTraderMandate = {
   preferredSessions: ['London', 'NY Overlap'],
   preferredInstruments: ['XAUUSD', 'EURUSD', 'USOIL'],
   tradingStyle: 'Intraday Swing · Institutional Flow',
-  customRules: []
+  customRules: [],
+  prepRightPaneMode: 'same_m15',
+  watchdogEnabled: true
 };
 
 function createDefaultMemory(): AiTraderMemory {
@@ -77,7 +79,11 @@ function normalizeLoaded(raw: Partial<AiTraderMemory> | null): AiTraderMemory {
         : def.mandate.tradingStyle,
     customRules: Array.isArray(rm.customRules)
       ? rm.customRules.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 10)
-      : []
+      : [],
+    prepRightPaneMode:
+      rm.prepRightPaneMode === 'top_setup_m15' ? 'top_setup_m15' : 'same_m15',
+    watchdogEnabled:
+      typeof rm.watchdogEnabled === 'boolean' ? rm.watchdogEnabled : true
   };
 
   const memories: AiMemoryNote[] = Array.isArray(raw.memories)

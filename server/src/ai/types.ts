@@ -50,6 +50,8 @@ export interface AiWorkspacePositionSnapshot {
 
 export type AiLevelKind = 'support' | 'resistance' | 'poi' | 'invalidation' | 'target' | 'entry';
 
+export type PrepRightPaneMode = 'same_m15' | 'top_setup_m15';
+
 export interface AiTraderMandate {
   maxRiskPerTradePct: number;
   maxDailyLossPct: number;
@@ -60,6 +62,8 @@ export interface AiTraderMandate {
   preferredInstruments: string[];
   tradingStyle: string;
   customRules: string[];
+  prepRightPaneMode?: PrepRightPaneMode;
+  watchdogEnabled?: boolean;
 }
 
 export interface AiMemoryNote {
