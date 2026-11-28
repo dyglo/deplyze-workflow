@@ -18,9 +18,11 @@ import {
   computeAccountMetrics,
   computePaperAnalytics,
   computePositionMetrics,
+  connectPaperLedger,
   getActivePaperAccount,
   getPaperLiveQuotesSnapshot,
   getPaperSnapshot,
+  initPaperStore,
   modifyPositionBrackets,
   placePaperOrder,
   pushOrderDraft
@@ -37,10 +39,26 @@ import {
   type WatchlistState
 } from '../watchlist/store';
 import { makeWorkspaceId } from '../workspace/storage';
+import {
+  getAiLevelsSnapshot,
+  getSymbolAiLevels,
+  initAiLevelsStore,
+  restoreAiLevelsSnapshot,
+  setSymbolAiLevels
+} from './levelsStore';
+import {
+  addTraderMemory,
+  getAiMemorySnapshot,
+  initAiMemoryStore,
+  removeTraderMemory,
+  restoreAiMemorySnapshot,
+  updateTraderMandate
+} from './memory';
 import type {
   AiApprovalCard,
   AiClientAction,
   AiExecutedActionRecord,
+  AiPaperEdgeSummary,
   AiWorkspacePaneSnapshot,
   AiWorkspaceSnapshot
 } from './types';
@@ -48,6 +66,7 @@ import type {
 export interface ChartDeskPatch {
   layoutId?: LayoutId;
   openInNewTab?: boolean;
+  explicitNewTab?: boolean;
   tabTitle?: string;
   panes: Array<{ paneIndex?: number; symbol: string; interval?: string }>;
 }
@@ -93,7 +112,10 @@ export async function buildWorkspaceSnapshot(
   const desk = host?.getDeskSnapshot();
   const [wlState, tasksState] = await Promise.all([
     loadWatchlistState().catch(() => null),
-    loadTasksState().catch(() => null)
+    loadTasksState().catch(() => null),
+    initPaperStore().catch(() => null),
+    initAiMemoryStore().catch(() => null),
+    initAiLevelsStore().catch(() => null)
   ]);
 
   const alertsState = getAlertsSnapshot();
@@ -102,6 +124,17 @@ export async function buildWorkspaceSnapshot(
   const paperQuotes = getPaperLiveQuotesSnapshot();
   const playbookState = getPlaybookSnapshot();
   const stratState = getStrategySnapshot();
+  const traderMemory = getAiMemorySnapshot();
+  const activePaneSym = desk?.panes?.[0]?.symbol ?? '';
+  const activeChartLevels = activePaneSym
+    ? getSymbolAiLevels(activePaneSym).map((l) => ({
+        id: l.id,
+        symbol: l.symbol,
+        price: l.price,
+        kind: l.kind,
+        label: l.label
+      }))
+    : [];
 
   const watchlists = (wlState?.groups ?? []).slice(0, 8).map((g) => {
     const syms: string[] = [];
@@ -199,6 +232,41 @@ export async function buildWorkspaceSnapshot(
     verdictLabel: s.report.verdict.label
   }));
 
+  let paperEdge: AiPaperEdgeSummary | undefined;
+  if (paperAnalytics && paperAnalytics.totalTrades > 0) {
+    const symRows = [...paperAnalytics.bySymbol].filter((r) => r.trades > 0);
+    symRows.sort((a, b) => b.netPnl - a.netPnl);
+    const bestRow = symRows[0] ?? null;
+    const worstRow = symRows.length > 1 ? symRows[symRows.length - 1] : symRows[0] && symRows[0].netPnl < 0 ? symRows[0] : null;
+    paperEdge = {
+      totalClosedTrades: paperAnalytics.totalTrades,
+      winRatePct:
+        paperAnalytics.winRatePct !== null ? Number(paperAnalytics.winRatePct.toFixed(1)) : null,
+      profitFactor:
+        paperAnalytics.profitFactor !== null ? Number(paperAnalytics.profitFactor.toFixed(2)) : null,
+      netPnlUsd: Number(paperAnalytics.netRealizedPnl.toFixed(2)),
+      avgR:
+        paperAnalytics.expectancyR !== null ? Number(paperAnalytics.expectancyR.toFixed(2)) : null,
+      maxDrawdownPct: Number(paperAnalytics.maxDrawdownPct.toFixed(1)),
+      bestSymbol: bestRow
+        ? {
+            symbol: bestRow.shortName,
+            trades: bestRow.trades,
+            winRatePct: bestRow.winRatePct !== null ? Math.round(bestRow.winRatePct) : 0,
+            netPnlUsd: Number(bestRow.netPnl.toFixed(2))
+          }
+        : null,
+      worstSymbol: worstRow
+        ? {
+            symbol: worstRow.shortName,
+            trades: worstRow.trades,
+            winRatePct: worstRow.winRatePct !== null ? Math.round(worstRow.winRatePct) : 0,
+            netPnlUsd: Number(worstRow.netPnl.toFixed(2))
+          }
+        : null
+    };
+  }
+
   return {
     layoutId: desk?.layoutId,
     activeTabTitle: desk?.activeTabTitle,
@@ -220,6 +288,7 @@ export async function buildWorkspaceSnapshot(
           : null,
       recentTradesCount: paperAcc.tradeHistory.length
     },
+    paperEdge,
     playbookSummary:
       pbEntries.length > 0
         ? {
@@ -227,9 +296,15 @@ export async function buildWorkspaceSnapshot(
             winRatePct: resolved.length > 0 ? Math.round((wins / resolved.length) * 100) : null,
             totalR: rVals.length > 0 ? Number(rVals.reduce((a, b) => a + b, 0).toFixed(2)) : null,
             bestSetup: bySetup[0]?.setupType ?? null,
+            worstSetup:
+              bySetup.length > 1 && bySetup[bySetup.length - 1].totalR < 0
+                ? bySetup[bySetup.length - 1].setupType
+                : null,
             bySetup
           }
         : undefined,
+    traderMemory,
+    activeChartLevels: activeChartLevels.length > 0 ? activeChartLevels : undefined,
     uncheckedPreTradeRules,
     savedStrategies
   };
@@ -261,6 +336,7 @@ export async function executeClientAction(
       const undo = host.applyChartDesk({
         layoutId: validLayout,
         openInNewTab: action.openInNewTab,
+        explicitNewTab: action.explicitNewTab,
         tabTitle: action.tabTitle,
         panes: action.panes
       });
@@ -570,6 +646,63 @@ export async function executeClientAction(
       };
     }
 
+    if (action.kind === 'plot_chart_levels') {
+      await initAiLevelsStore();
+      const prevLevels = getAiLevelsSnapshot();
+      const norm = normalizeSymbolInput(action.symbol);
+      const updated = setSymbolAiLevels(norm.symbol, action.levels, action.mode);
+      undoRegistry.set(action.id, () => restoreAiLevelsSnapshot(prevLevels));
+      return {
+        id: action.id,
+        kind: action.kind,
+        label: action.label,
+        detail:
+          action.mode === 'clear'
+            ? `Cleared AI levels on ${norm.shortName}`
+            : `${updated.length} calibrated level${updated.length === 1 ? '' : 's'} active on ${norm.shortName}`,
+        status: 'executed',
+        canUndo: true
+      };
+    }
+
+    if (action.kind === 'update_trader_memory') {
+      await initAiMemoryStore();
+      const prevMemory = getAiMemorySnapshot();
+      let detail = 'Updated Trader Memory';
+      if (action.operation === 'update_mandate' && action.mandatePatch) {
+        updateTraderMandate(action.mandatePatch);
+        const parts: string[] = [];
+        if (action.mandatePatch.maxRiskPerTradePct != null) {
+          parts.push(`Max Risk ${action.mandatePatch.maxRiskPerTradePct}%`);
+        }
+        if (action.mandatePatch.minRiskReward != null) {
+          parts.push(`Min R:R ${action.mandatePatch.minRiskReward}:1`);
+        }
+        if (action.mandatePatch.maxDailyLossPct != null) {
+          parts.push(`Max Daily Loss ${action.mandatePatch.maxDailyLossPct}%`);
+        }
+        if (action.mandatePatch.avoidRedFolderMinutes != null) {
+          parts.push(`Event Lock ${action.mandatePatch.avoidRedFolderMinutes}m`);
+        }
+        detail = parts.length > 0 ? parts.join(' · ') : 'Mandate updated';
+      } else if (action.operation === 'add_memory' && action.memoryText) {
+        addTraderMemory(action.memoryText, action.memoryCategory ?? 'rule');
+        detail = action.memoryText.slice(0, 80);
+      } else if (action.operation === 'remove_memory' && action.memoryId) {
+        removeTraderMemory(action.memoryId);
+        detail = 'Removed memory rule';
+      }
+      undoRegistry.set(action.id, () => restoreAiMemorySnapshot(prevMemory));
+      return {
+        id: action.id,
+        kind: action.kind,
+        label: action.label,
+        detail,
+        status: 'executed',
+        canUndo: true
+      };
+    }
+
     return {
       id: (action as { id: string }).id,
       kind: (action as { kind: AiClientAction['kind'] }).kind,
@@ -600,11 +733,7 @@ export function executeApprovalCard(
   if (card.kind === 'stage_paper_order') {
     const paper = getPaperSnapshot();
     if (!paper.connected) {
-      return {
-        ok: false,
-        status: 'staged',
-        note: 'Connect Paper Ledger first (top-right Trade pill) to stage or place orders.'
-      };
+      connectPaperLedger();
     }
 
     if (mode === 'stage') {

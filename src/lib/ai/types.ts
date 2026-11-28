@@ -99,6 +99,57 @@ export interface AiWorkspacePositionSnapshot {
   rMultiple?: number | null;
 }
 
+export type AiLevelKind = 'support' | 'resistance' | 'poi' | 'invalidation' | 'target' | 'entry';
+
+export interface AiChartLevel {
+  id: string;
+  symbol: string;
+  shortName: string;
+  price: number;
+  zoneLow?: number | null;
+  zoneHigh?: number | null;
+  kind: AiLevelKind;
+  label: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface AiTraderMandate {
+  maxRiskPerTradePct: number;
+  maxDailyLossPct: number;
+  minRiskReward: number;
+  maxCorrelatedUsdPositions: number;
+  avoidRedFolderMinutes: number;
+  preferredSessions: string[];
+  preferredInstruments: string[];
+  tradingStyle: string;
+  customRules: string[];
+}
+
+export interface AiMemoryNote {
+  id: string;
+  text: string;
+  category: 'rule' | 'lesson' | 'preference' | 'edge';
+  createdAt: string;
+}
+
+export interface AiTraderMemory {
+  mandate: AiTraderMandate;
+  memories: AiMemoryNote[];
+  updatedAt: string;
+}
+
+export interface AiPaperEdgeSummary {
+  totalClosedTrades: number;
+  winRatePct: number | null;
+  profitFactor: number | null;
+  netPnlUsd: number;
+  avgR: number | null;
+  maxDrawdownPct: number;
+  bestSymbol?: { symbol: string; trades: number; winRatePct: number; netPnlUsd: number } | null;
+  worstSymbol?: { symbol: string; trades: number; winRatePct: number; netPnlUsd: number } | null;
+}
+
 export interface AiWorkspaceSnapshot {
   layoutId?: string;
   activeTabTitle?: string;
@@ -124,13 +175,23 @@ export interface AiWorkspaceSnapshot {
     recentWinRatePct?: number | null;
     recentTradesCount?: number;
   };
+  paperEdge?: AiPaperEdgeSummary;
   playbookSummary?: {
     totalEntries: number;
     winRatePct: number | null;
     totalR: number | null;
     bestSetup: string | null;
+    worstSetup?: string | null;
     bySetup?: Array<{ setupType: string; trades: number; winRatePct: number; totalR: number }>;
   };
+  traderMemory?: AiTraderMemory;
+  activeChartLevels?: Array<{
+    id: string;
+    symbol: string;
+    price: number;
+    kind: AiLevelKind;
+    label: string;
+  }>;
   uncheckedPreTradeRules?: string[];
   savedStrategies?: Array<{
     id: string;
@@ -156,6 +217,7 @@ export type AiClientAction =
       label: string;
       layoutId?: string;
       openInNewTab?: boolean;
+      explicitNewTab?: boolean;
       tabTitle?: string;
       panes: Array<{ paneIndex?: number; symbol: string; interval?: string }>;
     }
@@ -225,6 +287,31 @@ export type AiClientAction =
       kind: 'open_panel';
       label: string;
       panel: 'list' | 'calendar' | 'tasks' | 'note' | 'alerts' | 'screener' | 'news' | 'dislocation';
+    }
+  | {
+      id: string;
+      kind: 'plot_chart_levels';
+      label: string;
+      symbol: string;
+      mode: 'replace' | 'append' | 'clear';
+      levels: Array<{
+        price: number;
+        zoneLow?: number | null;
+        zoneHigh?: number | null;
+        kind: AiLevelKind;
+        label: string;
+        note?: string;
+      }>;
+    }
+  | {
+      id: string;
+      kind: 'update_trader_memory';
+      label: string;
+      operation: 'add_memory' | 'remove_memory' | 'update_mandate';
+      memoryText?: string;
+      memoryCategory?: 'rule' | 'lesson' | 'preference' | 'edge';
+      memoryId?: string;
+      mandatePatch?: Partial<AiTraderMandate>;
     };
 
 export interface AiExecutedActionRecord {

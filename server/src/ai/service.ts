@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import {
+  formatWorkspaceSnapshotForPrompt,
   runAgenticOrchestrator,
   shouldRunAgenticOrchestrator
 } from './agent.js';
@@ -329,13 +330,15 @@ export async function streamAiChat(
       );
     }
 
+    const workspaceSummary = formatWorkspaceSnapshotForPrompt(body.workspace);
     const systemPrompt = buildCopilotSystemPrompt(
       body.context,
       calendarCtx,
       tavilySnippets,
       images.length > 0,
       rangeDossier,
-      agentDossier
+      agentDossier,
+      workspaceSummary
     );
 
     const apiMessages: Array<Record<string, unknown>> = [

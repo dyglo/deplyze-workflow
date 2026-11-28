@@ -25,8 +25,10 @@ import type {
   AiChartContext,
   AiChatHistoryMessage,
   AiClientAction,
+  AiLevelKind,
   AiModelId,
   AiSourceLink,
+  AiTraderMandate,
   AiWorkspaceSnapshot
 } from './types.js';
 
@@ -175,9 +177,9 @@ export function shouldRunAgenticOrchestrator(
   if (!txt || txt.length < 4) return false;
   if (/^(hi|hello|hey|thanks|thank you|what can you do\??)$/i.test(txt)) return false;
 
-  // Explicit workspace / action / multi-market / risk / execution / institutional flow intents
+  // Explicit workspace / action / multi-market / risk / execution / institutional flow / levels / memory intents
   const actionOrScanRegex =
-    /\b(set up|setup|configure|switch|change|open|layout|4-?grid|2-?vertical|multi-?chart|desk|pane|tab|watchlist|alert|notify|remind|note|journal|task|todo|rule|checklist|screen|scan|find\s+(me\s+)?(best|top|setups|pairs|stocks|opportunities|asymmetric|trapped|dislocat)|dislocation|smt|fair\s+value|trapped|crowd|position\s+book|stage|order|buy\s+limit|sell\s+limit|buy\s+stop|sell\s+stop|long\s+on|short\s+on|trade\s+plan|position\s+size|size\s+a|risk\s+\d|stop\s+loss|take\s+profit|breakeven|break-?even|protect|close\s+(my|the|half|50%|position)|modify\s+(sl|tp|bracket)|deploy|bot|forward|morning\s+brief|session\s+prep|prep\s+my|london\s+open|ny\s+open|macro\s+regime|seasonal|multi-?timeframe|mtf|full\s+technical|complete\s+breakdown|portfolio|exposure|playbook|my\s+positions|my\s+alerts|my\s+watchlist)\b/i;
+    /\b(set up|setup|configure|switch|change|open|layout|4-?grid|2-?vertical|multi-?chart|desk|pane|tab|watchlist|alert|notify|remind|note|journal|task|todo|rule|checklist|screen|scan|find\s+(me\s+)?(best|top|setups|pairs|stocks|opportunities|asymmetric|trapped|dislocat)|dislocation|smt|fair\s+value|trapped|crowd|position\s+book|stage|order|buy\s+limit|sell\s+limit|buy\s+stop|sell\s+stop|long\s+on|short\s+on|trade\s+plan|position\s+size|size\s+a|risk\s+\d|stop\s+loss|take\s+profit|breakeven|break-?even|protect|close\s+(my|the|half|50%|position)|modify\s+(sl|tp|bracket)|deploy|bot|forward|morning\s+brief|session\s+prep|prep\s+my|london\s+open|ny\s+open|macro\s+regime|seasonal|multi-?timeframe|mtf|full\s+technical|complete\s+breakdown|portfolio|exposure|playbook|my\s+positions|my\s+alerts|my\s+watchlist|mark\s+(key|the|my|support|resistance|poi|level|zone)|plot\s+(key|the|my|support|resistance|poi|level|zone|entry|target)|draw\s+(key|the|support|resistance|level|zone)|clear\s+(ai\s+)?(level|zone)|key\s+levels\s+on|levels\s+on\s+(my|the)\s+chart|remember|mandate|my\s+rules|risk\s+limit|daily\s+loss|max\s+risk|min\s+r:?r|save\s+(this\s+)?rule|my\s+edge|paper\s+trade)\b/i;
 
   if (actionOrScanRegex.test(txt)) return true;
 
@@ -221,6 +223,118 @@ function roundToStep(val: number, step: number): number {
   if (!Number.isFinite(val) || !Number.isFinite(step) || step <= 0) return val;
   const inv = 1 / step;
   return Math.round(val * inv) / inv;
+}
+
+/**
+ * Formats the live DeplyzeWorkflow workspace snapshot (Paper Ledger equity/positions,
+ * Paper & Playbook edge stats, Trader Mandate & Memory, active chart levels, alerts,
+ * watchlists, and pre-trade rules) into a concise, grounded prompt block so the AI
+ * NEVER lacks real account or mandate visibility.
+ */
+export function formatWorkspaceSnapshotForPrompt(workspace?: AiWorkspaceSnapshot): string {
+  if (!workspace) return '';
+  const lines: string[] = ['LIVE WORKSTATION & ACCOUNT SNAPSHOT (VERIFIED CLIENT STATE):'];
+
+  if (workspace.panes && workspace.panes.length > 0) {
+    const paneStr = workspace.panes
+      .map((p) => `Pane ${p.index}: ${p.shortName} (${p.interval})`)
+      .join(' | ');
+    lines.push(
+      `- Chart Desk: layout=${workspace.layoutId ?? '1-single'}, tab="${workspace.activeTabTitle ?? ''}", ${paneStr}`
+    );
+  }
+
+  if (workspace.paper) {
+    const p = workspace.paper;
+    const statusStr = p.connected ? 'CONNECTED' : 'STANDBY (account hydrated; 1-click approval auto-connects)';
+    lines.push(
+      `- Paper Ledger (${p.accountName ?? 'Paper Ledger'} · ${statusStr}): Balance=$${(p.balance ?? 0).toFixed(2)}, Equity=$${(p.equity ?? p.balance ?? 0).toFixed(2)}, FreeMargin=$${(p.freeMargin ?? p.balance ?? 0).toFixed(2)}, Leverage=${p.leverage ?? 500}:1, WorkingOrders=${p.workingOrdersCount ?? 0}`
+    );
+    const pos = p.openPositions ?? [];
+    if (pos.length === 0) {
+      lines.push(`- Open Paper Positions: NONE (0 open positions — 0 correlated USD exposure currently live).`);
+    } else {
+      lines.push(`- Open Paper Positions (${pos.length}):`);
+      for (const op of pos) {
+        lines.push(
+          `  • [${op.id}] ${op.side.toUpperCase()} ${op.quantity} ${op.shortName} @ ${op.avgFillPrice} | SL=${op.stopLoss ?? 'NONE'} | TP=${op.takeProfit ?? 'NONE'} | uPnL=${op.unrealizedPnlUsd != null ? `$${op.unrealizedPnlUsd.toFixed(2)}` : 'n/a'}${op.rMultiple != null ? ` (${op.rMultiple >= 0 ? '+' : ''}${op.rMultiple.toFixed(2)}R)` : ''}`
+        );
+      }
+    }
+  }
+
+  if (workspace.paperEdge && workspace.paperEdge.totalClosedTrades > 0) {
+    const pe = workspace.paperEdge;
+    const best = pe.bestSymbol
+      ? ` | Best: ${pe.bestSymbol.symbol} (${pe.bestSymbol.winRatePct}% WR, $${pe.bestSymbol.netPnlUsd.toFixed(0)})`
+      : '';
+    const worst = pe.worstSymbol
+      ? ` | Leak: ${pe.worstSymbol.symbol} (${pe.worstSymbol.winRatePct}% WR, $${pe.worstSymbol.netPnlUsd.toFixed(0)})`
+      : '';
+    lines.push(
+      `- Paper Ledger Historical Edge (${pe.totalClosedTrades} closed trades): WR=${pe.winRatePct ?? 'n/a'}%, PF=${pe.profitFactor ?? 'n/a'}, NetPnL=$${pe.netPnlUsd.toFixed(2)}, AvgR=${pe.avgR ?? 'n/a'}, MaxDD=${pe.maxDrawdownPct.toFixed(1)}%${best}${worst}`
+    );
+  }
+
+  if (workspace.playbookSummary && workspace.playbookSummary.totalEntries > 0) {
+    const pb = workspace.playbookSummary;
+    const setups = (pb.bySetup ?? [])
+      .map((s) => `${s.setupType}(${s.trades}t, ${s.winRatePct}% WR, ${s.totalR >= 0 ? '+' : ''}${s.totalR}R)`)
+      .join(', ');
+    lines.push(
+      `- Playbook Journal (${pb.totalEntries} entries): WR=${pb.winRatePct ?? 'n/a'}%, TotalR=${pb.totalR ?? 'n/a'}R, Best=${pb.bestSetup ?? 'n/a'}${pb.worstSetup ? `, Weakest=${pb.worstSetup}` : ''}${setups ? ` | Breakdown: ${setups}` : ''}`
+    );
+  }
+
+  if (workspace.traderMemory) {
+    const m = workspace.traderMemory.mandate;
+    lines.push(
+      `- TRADER RISK MANDATE (ENFORCE STRICTLY): MaxRisk/Trade=${m.maxRiskPerTradePct}%, MaxDailyLoss=${m.maxDailyLossPct}%, MinR:R=${m.minRiskReward}:1, MaxCorrelatedUSD=${m.maxCorrelatedUsdPositions}, EventBlackout=${m.avoidRedFolderMinutes}m, Style="${m.tradingStyle}"${m.preferredSessions.length ? `, Sessions=[${m.preferredSessions.join(', ')}]` : ''}${m.preferredInstruments.length ? `, CoreInstruments=[${m.preferredInstruments.join(', ')}]` : ''}`
+    );
+    if (m.customRules.length > 0) {
+      lines.push(`- Standing Desk Rules: ${m.customRules.map((r) => `"${r}"`).join(' | ')}`);
+    }
+    if (workspace.traderMemory.memories.length > 0) {
+      lines.push(
+        `- Persistent Trader Memories (${workspace.traderMemory.memories.length}): ${workspace.traderMemory.memories
+          .slice(0, 10)
+          .map((n) => `[${n.category}] ${n.text}`)
+          .join(' | ')}`
+      );
+    }
+  }
+
+  if (workspace.activeChartLevels && workspace.activeChartLevels.length > 0) {
+    const lvls = workspace.activeChartLevels
+      .slice(0, 10)
+      .map((l) => `${l.kind}:${l.label}@${l.price}`)
+      .join(', ');
+    lines.push(`- Active AI Chart Levels on current symbol: ${lvls}`);
+  }
+
+  if (workspace.activeAlerts && workspace.activeAlerts.length > 0) {
+    lines.push(
+      `- Active Alerts (${workspace.activeAlerts.length}): ${workspace.activeAlerts
+        .slice(0, 8)
+        .map((a) => `[${a.id}] ${a.shortName}: ${a.summary} (${a.status})`)
+        .join(' | ')}`
+    );
+  }
+
+  if (workspace.uncheckedPreTradeRules && workspace.uncheckedPreTradeRules.length > 0) {
+    lines.push(`- Unchecked Pre-Trade Checklist Items: ${workspace.uncheckedPreTradeRules.join(' | ')}`);
+  }
+
+  if (workspace.savedStrategies && workspace.savedStrategies.length > 0) {
+    lines.push(
+      `- Saved Backtested Strategies: ${workspace.savedStrategies
+        .slice(0, 5)
+        .map((s) => `[${s.id}] ${s.name} (${s.symbol} ${s.interval}, ${s.verdictLabel})`)
+        .join(' | ')}`
+    );
+  }
+
+  return lines.length > 1 ? lines.join('\n') : '';
 }
 
 interface RiskAuditResult {
@@ -282,9 +396,20 @@ async function runDeterministicRiskAudit(
         ? workspace.paper.balance
         : 100_000;
 
+  const mandate = workspace?.traderMemory?.mandate;
+  const maxRiskMandate = mandate?.maxRiskPerTradePct ?? 2.0;
+  const minRrMandate = mandate?.minRiskReward ?? 1.5;
+  const maxCorrUsdMandate = mandate?.maxCorrelatedUsdPositions ?? 2;
+  const eventWindowMins = Math.max(30, Math.min(180, mandate?.avoidRedFolderMinutes ?? 90));
+
   const warnings: string[] = [];
   if (!workspace?.paper?.connected) {
-    warnings.push('Paper Ledger is disconnected; connect Paper Ledger to execute or stage live orders.');
+    warnings.push('Paper Ledger is in standby; clicking Stage Ticket or Place Paper Order will connect it automatically.');
+  }
+  if (riskPct > maxRiskMandate) {
+    warnings.push(
+      `Mandate Breach: Proposed risk ${riskPct.toFixed(2)}% exceeds your Max Risk/Trade mandate (${maxRiskMandate.toFixed(2)}%).`
+    );
   }
 
   // Validate SL / TP geometry against trade side
@@ -328,8 +453,10 @@ async function runDeterministicRiskAudit(
       );
       if (validTp !== null) {
         rrRatio = Number((Math.abs(validTp - entryPrice) / slDist).toFixed(2));
-        if (rrRatio < 1.5) {
-          warnings.push(`Risk-to-Reward is ${rrRatio}:1 (below institutional 1.5:1 threshold).`);
+        if (rrRatio < minRrMandate) {
+          warnings.push(
+            `Mandate Warning: Risk-to-Reward is ${rrRatio}:1 (below your ${minRrMandate.toFixed(1)}:1 minimum R:R mandate).`
+          );
         }
       }
     }
@@ -350,15 +477,29 @@ async function runDeterministicRiskAudit(
     }
   }
   if (correlatedPositions.length > 0) {
+    const exceedsCap = correlatedPositions.length + 1 > maxCorrUsdMandate;
     warnings.push(
-      `Correlated USD exposure: already holding ${correlatedPositions.join(', ')} in the same USD direction.`
+      `${exceedsCap ? 'Mandate Breach — ' : ''}Correlated USD exposure: already holding ${correlatedPositions.join(', ')} in the same USD direction (limit: ${maxCorrUsdMandate}).`
     );
   }
 
-  // Imminent High-Impact Economic Calendar Risk Check (next 90 minutes)
+  // Historical Paper Ledger edge check on this symbol
+  if (
+    workspace?.paperEdge?.worstSymbol &&
+    shortTicker(workspace.paperEdge.worstSymbol.symbol) === shortName &&
+    workspace.paperEdge.worstSymbol.trades >= 4 &&
+    workspace.paperEdge.worstSymbol.winRatePct < 40
+  ) {
+    const ws = workspace.paperEdge.worstSymbol;
+    warnings.push(
+      `Historical Edge Leak: Your Paper win rate on ${shortName} is ${ws.winRatePct}% over ${ws.trades} trades ($${ws.netPnlUsd.toFixed(0)}).`
+    );
+  }
+
+  // Imminent High-Impact Economic Calendar Risk Check (respecting trader's blackout mandate)
   const nowSec = Math.floor(Date.now() / 1000);
   const countries = Array.from(new Set<CountryCode>([...inferRelevantCountries(shortName), 'US']));
-  const cal = await getCalendarEventsInWindow(nowSec, nowSec + 90 * 60, tz, {
+  const cal = await getCalendarEventsInWindow(nowSec, nowSec + eventWindowMins * 60, tz, {
     padBeforeSec: 15 * 60,
     padAfterSec: 0,
     countries
@@ -369,7 +510,7 @@ async function runDeterministicRiskAudit(
     .slice(0, 4)
     .map((ev) => `${ev.time} ${tz} [${ev.country}] ${ev.title}`);
   if (imminentEvents.length > 0) {
-    warnings.push(`Event Risk Lock: High-impact release within 90m — ${imminentEvents[0]}.`);
+    warnings.push(`Event Risk Lock: High-impact release within ${eventWindowMins}m — ${imminentEvents[0]}.`);
   }
 
   const uncheckedRulesCount = workspace?.uncheckedPreTradeRules?.length ?? 0;
@@ -428,9 +569,15 @@ function extractJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-function sanitizeClientActions(rawList: unknown): AiClientAction[] {
+function sanitizeClientActions(
+  rawList: unknown,
+  opts?: { activeSymbol?: string; userText?: string }
+): AiClientAction[] {
   if (!Array.isArray(rawList)) return [];
   const out: AiClientAction[] = [];
+  const activeShort = shortTicker(opts?.activeSymbol ?? '');
+  const userText = opts?.userText ?? '';
+  const userExplicitlyAskedNewTab = /\b(new tab|separate tab|another tab|fresh tab)\b/i.test(userText);
 
   for (const raw of rawList.slice(0, 6)) {
     if (!raw || typeof raw !== 'object') continue;
@@ -460,12 +607,27 @@ function sanitizeClientActions(rawList: unknown): AiClientAction[] {
       const layoutId = layoutRaw && VALID_LAYOUTS.has(layoutRaw) ? layoutRaw : undefined;
       if (panes.length === 0 && !layoutId) continue;
 
+      // Deterministic Tab Placement Rule:
+      // - If user explicitly asked for a new/separate tab -> openInNewTab = true.
+      // - Else if the requested panes INCLUDE the currently open tab's symbol -> stay in the CURRENT tab (no duplicate tab!).
+      // - Else if ALL requested panes are OTHER symbols not on the current tab -> open a new tab so the current tab stays intact.
+      const includesActiveSymbol =
+        activeShort.length > 0 && panes.some((p) => shortTicker(p.symbol) === activeShort);
+      const openInNewTab = userExplicitlyAskedNewTab
+        ? true
+        : includesActiveSymbol
+          ? false
+          : panes.length > 0 && activeShort.length > 0
+            ? true
+            : Boolean(obj.openInNewTab);
+
       out.push({
         id,
         kind: 'configure_chart_desk',
         label: String(obj.label ?? `Configure ${layoutId ?? 'chart'} desk`).slice(0, 80),
         layoutId,
-        openInNewTab: Boolean(obj.openInNewTab),
+        openInNewTab,
+        explicitNewTab: userExplicitlyAskedNewTab,
         tabTitle: typeof obj.tabTitle === 'string' ? obj.tabTitle.trim().slice(0, 32) : undefined,
         panes
       });
@@ -667,6 +829,137 @@ function sanitizeClientActions(rawList: unknown): AiClientAction[] {
           | 'news'
           | 'dislocation'
       });
+    } else if (kind === 'plot_chart_levels') {
+      const norm = canonicalizeSymbol(String(obj.symbol ?? opts?.activeSymbol ?? 'OANDA:XAUUSD'));
+      const rawMode = String(obj.mode ?? 'replace').toLowerCase();
+      const mode: 'replace' | 'append' | 'clear' =
+        rawMode === 'append' || rawMode === 'clear' ? rawMode : 'replace';
+      const validKinds = new Set<AiLevelKind>([
+        'support',
+        'resistance',
+        'poi',
+        'invalidation',
+        'target',
+        'entry'
+      ]);
+      const rawLevels = Array.isArray(obj.levels) ? obj.levels : [];
+      const levels = rawLevels
+        .slice(0, 10)
+        .map((lv) => {
+          if (!lv || typeof lv !== 'object') return null;
+          const lr = lv as Record<string, unknown>;
+          const price = Number(lr.price);
+          if (!Number.isFinite(price) || price <= 0) return null;
+          const kRaw = String(lr.kind ?? 'poi').toLowerCase() as AiLevelKind;
+          const lvlKind: AiLevelKind = validKinds.has(kRaw) ? kRaw : 'poi';
+          const zoneLow =
+            lr.zoneLow != null && Number.isFinite(Number(lr.zoneLow)) && Number(lr.zoneLow) > 0
+              ? Number(lr.zoneLow)
+              : null;
+          const zoneHigh =
+            lr.zoneHigh != null && Number.isFinite(Number(lr.zoneHigh)) && Number(lr.zoneHigh) > 0
+              ? Number(lr.zoneHigh)
+              : null;
+          return {
+            price,
+            zoneLow,
+            zoneHigh,
+            kind: lvlKind,
+            label: String(lr.label ?? lvlKind.toUpperCase()).trim().slice(0, 42),
+            note: typeof lr.note === 'string' ? lr.note.trim().slice(0, 120) : undefined
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      if (mode !== 'clear' && levels.length === 0) continue;
+      out.push({
+        id,
+        kind: 'plot_chart_levels',
+        label: String(
+          obj.label ??
+            (mode === 'clear'
+              ? `Clear AI levels on ${norm.shortName}`
+              : `Plot ${levels.length} AI level${levels.length === 1 ? '' : 's'} on ${norm.shortName}`)
+        ).slice(0, 80),
+        symbol: norm.symbol,
+        mode,
+        levels
+      });
+    } else if (kind === 'update_trader_memory') {
+      const opRaw = String(obj.operation ?? 'add_memory').trim();
+      if (opRaw !== 'add_memory' && opRaw !== 'remove_memory' && opRaw !== 'update_mandate') {
+        continue;
+      }
+      const catRaw = String(obj.memoryCategory ?? 'rule').toLowerCase();
+      const memoryCategory: 'rule' | 'lesson' | 'preference' | 'edge' =
+        catRaw === 'lesson' || catRaw === 'preference' || catRaw === 'edge' ? catRaw : 'rule';
+      const memoryText =
+        typeof obj.memoryText === 'string' ? obj.memoryText.trim().slice(0, 220) : undefined;
+      const memoryId = typeof obj.memoryId === 'string' ? obj.memoryId.trim() : undefined;
+
+      let mandatePatch: Partial<AiTraderMandate> | undefined;
+      if (obj.mandatePatch && typeof obj.mandatePatch === 'object') {
+        const mp = obj.mandatePatch as Record<string, unknown>;
+        const patch: Partial<AiTraderMandate> = {};
+        if (mp.maxRiskPerTradePct != null && Number.isFinite(Number(mp.maxRiskPerTradePct))) {
+          patch.maxRiskPerTradePct = Math.max(0.1, Math.min(5, Number(mp.maxRiskPerTradePct)));
+        }
+        if (mp.maxDailyLossPct != null && Number.isFinite(Number(mp.maxDailyLossPct))) {
+          patch.maxDailyLossPct = Math.max(0.5, Math.min(15, Number(mp.maxDailyLossPct)));
+        }
+        if (mp.minRiskReward != null && Number.isFinite(Number(mp.minRiskReward))) {
+          patch.minRiskReward = Math.max(0.5, Math.min(10, Number(mp.minRiskReward)));
+        }
+        if (mp.maxCorrelatedUsdPositions != null && Number.isFinite(Number(mp.maxCorrelatedUsdPositions))) {
+          patch.maxCorrelatedUsdPositions = Math.max(1, Math.min(6, Math.round(Number(mp.maxCorrelatedUsdPositions))));
+        }
+        if (mp.avoidRedFolderMinutes != null && Number.isFinite(Number(mp.avoidRedFolderMinutes))) {
+          patch.avoidRedFolderMinutes = Math.max(0, Math.min(180, Math.round(Number(mp.avoidRedFolderMinutes))));
+        }
+        if (typeof mp.tradingStyle === 'string' && mp.tradingStyle.trim()) {
+          patch.tradingStyle = mp.tradingStyle.trim().slice(0, 80);
+        }
+        if (Array.isArray(mp.preferredSessions)) {
+          patch.preferredSessions = mp.preferredSessions
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .slice(0, 5);
+        }
+        if (Array.isArray(mp.preferredInstruments)) {
+          patch.preferredInstruments = mp.preferredInstruments
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .slice(0, 8)
+            .map((s) => shortTicker(s));
+        }
+        if (Array.isArray(mp.customRules)) {
+          patch.customRules = mp.customRules
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .slice(0, 10)
+            .map((s) => s.trim().slice(0, 140));
+        }
+        if (Object.keys(patch).length > 0) mandatePatch = patch;
+      }
+
+      if (opRaw === 'add_memory' && !memoryText) continue;
+      if (opRaw === 'remove_memory' && !memoryId) continue;
+      if (opRaw === 'update_mandate' && !mandatePatch) continue;
+
+      out.push({
+        id,
+        kind: 'update_trader_memory',
+        label: String(
+          obj.label ??
+            (opRaw === 'update_mandate'
+              ? 'Update Desk Risk Mandate'
+              : opRaw === 'remove_memory'
+                ? 'Remove Trader Memory'
+                : 'Save to Trader Memory')
+        ).slice(0, 80),
+        operation: opRaw,
+        memoryText,
+        memoryCategory,
+        memoryId,
+        mandatePatch
+      });
     }
   }
 
@@ -811,8 +1104,12 @@ AVAILABLE SERVER READ/COMPUTE TOOLS (can invoke 1 to 4 in parallel per turn):
 5. "audit_risk_and_sizing": { "symbol": "OANDA:XAUUSD", "side": "buy"|"sell", "orderType": "market"|"limit"|"stop", "entryPrice": number, "stopLoss"?: number, "takeProfit"?: number, "riskPct"?: number }
    -> Deterministic lot sizing from live Paper equity, R:R ratio, correlated USD open-position audit, imminent high-impact event check, and Playbook stats. ALWAYS call this BEFORE emitting a "stage_paper_order" approvalCard!
 
-AVAILABLE TIER-1 CLIENT WORKSPACE ACTIONS (emit ONLY when the user explicitly asks to act on their workspace, or asks to prep a desk / set alerts / create watchlist / save notes / add tasks; emit on final "done": true turn):
-- { "kind": "configure_chart_desk", "label": "...", "layoutId"?: "1-single"|"2-vertical"|"2-horizontal"|"3-left-big"|"4-grid", "openInNewTab"?: boolean, "tabTitle"?: "...", "panes": [{ "paneIndex": 0, "symbol": "OANDA:XAUUSD", "interval": "15" }] }
+AVAILABLE TIER-1 CLIENT WORKSPACE ACTIONS (emit ONLY when the user explicitly asks to act on their workspace, or asks to prep a desk / mark levels on chart / remember a rule / set alerts / create watchlist / save notes / add tasks; emit on final "done": true turn):
+- { "kind": "configure_chart_desk", "label": "...", "layoutId"?: "1-single"|"2-vertical"|"2-horizontal"|"3-left-big"|"4-grid", "openInNewTab"?: boolean, "tabTitle"?: "...", "panes": [{ "paneIndex": 0, "symbol": "OANDA:XAUUSD", "interval": "60" }] }
+  NOTE: Set "openInNewTab": false whenever the current active tab's symbol is included in the panes (update current tab in-place so we do NOT duplicate tabs). Set "openInNewTab": true ONLY when the user asks for a new tab OR all requested panes are different assets from the active tab's symbol.
+- { "kind": "plot_chart_levels", "label": "Plot 4 key levels on XAUUSD", "symbol": "OANDA:XAUUSD", "mode": "replace"|"append"|"clear", "levels": [{ "price": 3654.5, "zoneLow"?: 3652, "zoneHigh"?: 3656, "kind": "support"|"resistance"|"poi"|"invalidation"|"target"|"entry", "label": "R3 Supply", "note": "1h pivot + trapped longs" }] }
+  NOTE: Use this whenever the user asks to mark/plot/draw/show key levels, S/R, POIs, supply/demand zones, or entry/SL/TP levels on their chart (or clear AI levels)!
+- { "kind": "update_trader_memory", "label": "Save risk rule to Trader Memory", "operation": "add_memory"|"remove_memory"|"update_mandate", "memoryText"?: "...", "memoryCategory"?: "rule"|"lesson"|"preference"|"edge", "memoryId"?: "...", "mandatePatch"?: { "maxRiskPerTradePct"?: 1.0, "maxDailyLossPct"?: 3.0, "minRiskReward"?: 2.0, "maxCorrelatedUsdPositions"?: 2, "avoidRedFolderMinutes"?: 30, "tradingStyle"?: "...", "preferredSessions"?: ["London","NY"], "customRules"?: ["..."] } }
 - { "kind": "manage_watchlist", "label": "...", "mode": "create_group"|"add_symbols"|"update_bias", "groupName": "Session Focus", "sectionName"?: "TOP SETUPS", "items": [{ "symbol": "OANDA:XAUUSD", "bias": "bull"|"bear"|"range", "poiNote": "Demand 3640" }] }
 - { "kind": "create_alert", "label": "...", "symbol": "OANDA:XAUUSD", "scope"?: "symbol"|"watchlist", "watchlistGroupName"?: "...", "logic"?: "and"|"or", "conditions": [{ "metric": "price"|"rsi14"|"tech_rating"|"change_pct"|"range_pos", "operator": "crossing"|"crossing_up"|"crossing_down"|"greater_than"|"less_than"|"abs_gte"|"is_rating", "value"?: 3680, "ratingTarget"?: "strong_buy" }], "trigger"?: "once"|"every", "message"?: "..." }
 - { "kind": "update_alert", "label": "...", "alertId": "<id from workspace>", "operation": "pause"|"resume"|"delete"|"update_price", "newPrice"?: number }
@@ -828,8 +1125,9 @@ AVAILABLE TIER-2 HUMAN-APPROVAL CARDS (NEVER auto-executed — user clicks Appro
 STRICT OPERATING RULES:
 1. NEVER invent prices, indicator values, alert IDs, or position IDs — fetch them via tools or read them from WORKSPACE SNAPSHOT first!
 2. If you need market data BEFORE deciding what actions/alerts/orders to emit, set "done": false and issue your "toolCalls" first! On the next turn after seeing the tool results, emit your "clientActions" / "approvalCards" and set "done": true.
-3. For pure Q&A where no workspace mutation was requested, keep "clientActions": [] and "approvalCards": [].
-4. Be efficient: batch independent read tools in parallel on Turn 1, and finish in 1–2 tool rounds whenever possible.`;
+3. When the user asks to plan/stage/size a paper trade or order, ALWAYS call "audit_risk_and_sizing" (with real livePrice from ACTIVE CHART or get_symbol_dossier) AND ALWAYS emit a "stage_paper_order" approvalCard on your final turn so the trader gets the 1-click ticket (even if there are warnings — warnings are displayed inside the card!).
+4. For pure Q&A where no workspace mutation was requested, keep "clientActions": [] and "approvalCards": [].
+5. Be efficient: batch independent read tools in parallel on Turn 1, and finish in 1–2 tool rounds whenever possible.`;
 
 export interface AgentOrchestrationResult {
   ranAgent: boolean;
@@ -881,17 +1179,17 @@ export async function runAgenticOrchestrator(params: {
   const toolTranscript: Array<{ tool: string; args: Record<string, unknown>; result: unknown }> = [];
   let finalClientActions: AiClientAction[] = [];
   let finalApprovalCards: AiApprovalCard[] = [];
+  let lastRiskAudit: RiskAuditResult | null = null;
 
-  const compactWorkspace = workspace
-    ? JSON.stringify(workspace).slice(0, 3200)
-    : 'No workspace snapshot attached.';
+  const formattedWorkspace = formatWorkspaceSnapshotForPrompt(workspace);
+  const compactWorkspace = formattedWorkspace || 'No workspace snapshot attached.';
 
   const recentHistory = history
     .slice(-6)
     .map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 500)}`)
     .join('\n');
 
-  const MAX_TURNS = 3;
+  const MAX_TURNS = 4;
 
   for (let turn = 1; turn <= MAX_TURNS; turn++) {
     if (abortSignal.aborted) break;
@@ -924,7 +1222,7 @@ export async function runAgenticOrchestrator(params: {
           model: model === 'deepseek-v4-pro' ? 'deepseek-v4-pro' : 'deepseek-flash',
           thinking: { type: 'disabled' },
           temperature: 0.1,
-          max_tokens: 1800,
+          max_tokens: 2200,
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: AGENT_PLANNER_SYSTEM_PROMPT },
@@ -971,6 +1269,12 @@ export async function runAgenticOrchestrator(params: {
               pushSource
             );
             if (executed.usedWebSearch) usedWebSearch = true;
+            if (toolName === 'audit_risk_and_sizing' && executed.result && typeof executed.result === 'object') {
+              const maybeAudit = executed.result as RiskAuditResult;
+              if (typeof maybeAudit.entryPrice === 'number' && maybeAudit.entryPrice > 0) {
+                lastRiskAudit = maybeAudit;
+              }
+            }
             const doneStep: AiAgentStep = {
               id: stepId,
               tool: toolName,
@@ -1000,16 +1304,54 @@ export async function runAgenticOrchestrator(params: {
       toolTranscript.push(...results);
     }
 
-    // Collect actions & approval cards when planner marks done (or on final turn)
-    if (planObj.done || rawCalls.length === 0 || turn === MAX_TURNS) {
-      finalClientActions = sanitizeClientActions(planObj.clientActions);
+    const hasEmittedOutputs =
+      (Array.isArray(planObj.clientActions) && planObj.clientActions.length > 0) ||
+      (Array.isArray(planObj.approvalCards) && planObj.approvalCards.length > 0);
+
+    // Only finish early if no new tools were called (or we hit MAX_TURNS, or planner explicitly finished WITH outputs)
+    if (rawCalls.length === 0 || turn === MAX_TURNS || (planObj.done && hasEmittedOutputs)) {
+      finalClientActions = sanitizeClientActions(planObj.clientActions, {
+        activeSymbol: context?.fullSymbol || context?.symbol,
+        userText: latestUserText
+      });
       finalApprovalCards = await sanitizeApprovalCards(planObj.approvalCards, workspace, tz);
       break;
     }
   }
 
+  // Deterministic Safety Net: If the trader explicitly asked to stage/plan/place a paper trade
+  // and audit_risk_and_sizing succeeded, guarantee the interactive approval card is emitted.
+  const userRequestedOrderCard =
+    /\b(stage|place|plan\s+(and\s+)?stage|open\s+a|paper\s+trade|paper\s+order|buy\s+limit|sell\s+limit|buy\s+stop|sell\s+stop)\b/i.test(
+      latestUserText
+    );
+  if (finalApprovalCards.length === 0 && lastRiskAudit && userRequestedOrderCard) {
+    const a: RiskAuditResult = lastRiskAudit;
+    finalApprovalCards.push({
+      id: makeStepId('appr'),
+      kind: 'stage_paper_order',
+      title: `${a.side.toUpperCase()} ${a.orderType.toUpperCase()} ${a.shortName} (${a.riskPct.toFixed(1)}% Risk)`,
+      rationale: `Risk-audited order sized to ${a.suggestedQuantity} units on $${a.equityUsed.toFixed(0)} Paper equity${a.rrRatio !== null ? ` (${a.rrRatio}:1 R:R)` : ''}.`,
+      symbol: a.symbol,
+      shortName: a.shortName,
+      side: a.side,
+      orderType: a.orderType,
+      entryPrice: a.entryPrice,
+      stopLoss: a.stopLoss,
+      takeProfit: a.takeProfit,
+      riskPct: a.riskPct,
+      riskUsd: a.riskUsd,
+      suggestedQuantity: a.suggestedQuantity,
+      rrRatio: a.rrRatio,
+      warnings: a.warnings
+    });
+  }
+
   // Build grounded telemetry dossier for the final streaming synthesis pass
   const dossierParts: string[] = [];
+  if (formattedWorkspace) {
+    dossierParts.push(formattedWorkspace);
+  }
   if (toolTranscript.length > 0) {
     dossierParts.push(
       `AGENTIC TOOL TELEMETRY (LIVE VERIFIED DATA — CITE THESE EXACT FIGURES):\n${JSON.stringify(toolTranscript, null, 2).slice(0, 16000)}`
@@ -1017,16 +1359,16 @@ export async function runAgenticOrchestrator(params: {
   }
   if (finalClientActions.length > 0) {
     dossierParts.push(
-      `TIER-1 WORKSPACE ACTIONS DISPATCHED AUTOMATICALLY ON USER'S WORKSPACE (WITH 1-CLICK UNDO):\n${JSON.stringify(
-        finalClientActions.map((a) => ({ kind: a.kind, label: a.label })),
+      `TIER-1 WORKSPACE ACTIONS DISPATCHED AUTOMATICALLY ON USER'S WORKSPACE (EXACT EXECUTED PAYLOADS — MATCH THESE EXACT SYMBOLS/LEVELS/SETTINGS IN YOUR SUMMARY, NEVER CONTRADICT THEM):\n${JSON.stringify(
+        finalClientActions,
         null,
         2
-      )}\nMention briefly what you executed on their workspace (e.g. desk layout, watchlist, alerts, notes, tasks).`
+      ).slice(0, 6000)}`
     );
   }
   if (finalApprovalCards.length > 0) {
     dossierParts.push(
-      `TIER-2 HUMAN-APPROVAL CARDS RENDERED IN CHAT (AWAITING 1-CLICK USER CONFIRMATION):\n${JSON.stringify(finalApprovalCards, null, 2)}\nRefer clearly to the interactive approval card(s) below so the trader can review and click Stage Ticket / Execute / Apply Protection.`
+      `TIER-2 HUMAN-APPROVAL CARDS RENDERED IN CHAT (AWAITING 1-CLICK USER CONFIRMATION):\n${JSON.stringify(finalApprovalCards, null, 2)}\nRefer clearly to the interactive approval card(s) below so the trader can review and click Stage Ticket / Place Paper Order / Apply Protection.`
     );
   }
 

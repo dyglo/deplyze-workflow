@@ -477,7 +477,20 @@
       return seeded;
     };
 
-    if (patch.openInNewTab) {
+    const curShort = extractShortSymbol(curTab.symbol).toUpperCase();
+    const includesCurrentSymbol =
+      curShort.length > 0 &&
+      patch.panes.some(
+        (p) => normalizeSymbolInput(p.symbol).shortName.toUpperCase() === curShort
+      );
+    // Only open a new tab if the user explicitly asked for a new tab OR none of the requested panes match the active tab's symbol
+    const shouldOpenNewTab = patch.explicitNewTab
+      ? true
+      : includesCurrentSymbol
+        ? false
+        : Boolean(patch.openInNewTab);
+
+    if (shouldOpenNewTab) {
       const firstSym = patch.panes[0]
         ? normalizeSymbolInput(patch.panes[0].symbol)
         : { symbol: curTab.symbol, shortName: curTab.title };

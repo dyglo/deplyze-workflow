@@ -21,6 +21,13 @@
     undoClientAction,
     type AgentHostCallbacks
   } from '../ai/actionBus';
+  import {
+    addTraderMemory,
+    getAiMemorySnapshot,
+    removeTraderMemory,
+    subscribeAiMemory,
+    updateTraderMandate
+  } from '../ai/memory';
   import { renderMarkdown } from '../ai/markdown';
   import { saveAiAnalysisToPlaybook } from '../playbook/store';
   import { openSavedStrategy, openStrategyFromAi } from '../strategy/store';
@@ -37,6 +44,7 @@
     type AiModelId,
     type AiRangeSelectionContext,
     type AiSourceLink,
+    type AiTraderMemory,
     type AiWebSearchMode,
     type PendingImage,
     type PendingRangeAnalysisRequest
@@ -88,6 +96,9 @@
 
   let chatMenuOpen = $state(false);
   let modelMenuOpen = $state(false);
+  let mandateOpen = $state(false);
+  let traderMemory = $state<AiTraderMemory>(getAiMemorySnapshot());
+  let newMemoryText = $state('');
   let copiedMsgId = $state<string | null>(null);
   let savedNoteMsgId = $state<string | null>(null);
   let savedPlaybookMsgId = $state<string | null>(null);
@@ -125,15 +136,18 @@
   });
 
   const SUGGESTIONS = $derived([
-    `Prep a 4-chart desk & alerts around ${activeSymbol || 'XAUUSD'}`,
+    `Mark key S/R & POI levels on ${activeSymbol || 'XAUUSD'}`,
     'Scan OANDA markets for trapped-crowd dislocations',
-    `Plan & size a 1% risk trade on ${activeSymbol || 'XAUUSD'}`,
+    `Plan & stage a 1% risk trade on ${activeSymbol || 'XAUUSD'}`,
     `Build & backtest a strategy on ${activeSymbol || 'XAUUSD'}`,
-    'Audit my open positions & pre-trade risk',
+    'Audit my open positions & risk mandate',
     `What's the latest on ${activeSymbol || 'XAUUSD'}?`
   ]);
 
   onMount(() => {
+    const unsubMemory = subscribeAiMemory((m) => {
+      traderMemory = m;
+    });
     void loadAiChats().then((loaded) => {
       chats = loaded;
       chatsLoaded = true;
@@ -160,11 +174,19 @@
     window.addEventListener('pointerdown', onDocPointerDown);
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      unsubMemory();
       activeAbort?.abort();
       window.removeEventListener('pointerdown', onDocPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
   });
+
+  function handleAddMemoryRule() {
+    const txt = newMemoryText.trim();
+    if (!txt) return;
+    addTraderMemory(txt, 'rule');
+    newMemoryText = '';
+  }
 
   function persistPrefs() {
     saveAiPrefs({
@@ -900,15 +922,173 @@
         {/if}
       </div>
 
-      {#if activeChat}
-        <button class="new-chat-btn" type="button" onclick={startNewChat} title="New chat">
+      <div class="subheader-right">
+        <button
+          class="mandate-btn"
+          class:active={mandateOpen}
+          type="button"
+          title="Configure Trader Risk Mandate & Persistent AI Memory"
+          onclick={() => (mandateOpen = !mandateOpen)}
+        >
           <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M8 3.25v9.5M3.25 8h9.5" />
+            <path d="M8 1.75 13 3.8v3.7c0 3.15-2.1 5.75-5 6.75-2.9-1-5-3.6-5-6.75V3.8L8 1.75Z" />
           </svg>
-          <span>New</span>
+          <span>Mandate</span>
+          {#if traderMemory.memories.length > 0}
+            <span class="mandate-count">{traderMemory.memories.length}</span>
+          {/if}
         </button>
-      {/if}
+
+        {#if activeChat}
+          <button class="new-chat-btn" type="button" onclick={startNewChat} title="New chat">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3.25v9.5M3.25 8h9.5" />
+            </svg>
+            <span>New</span>
+          </button>
+        {/if}
+      </div>
     </div>
+
+    {#if mandateOpen}
+      <div class="mandate-drawer">
+        <div class="mdr-head">
+          <span class="mdr-title">Desk Risk Mandate & Memory</span>
+          <button
+            class="mdr-close"
+            type="button"
+            aria-label="Close Mandate drawer"
+            onclick={() => (mandateOpen = false)}
+          >
+            ×
+          </button>
+        </div>
+
+        <div class="mdr-grid">
+          <label class="mdr-field">
+            <span>Max Risk / Trade (%)</span>
+            <input
+              type="number"
+              step="0.25"
+              min="0.1"
+              max="5"
+              value={traderMemory.mandate.maxRiskPerTradePct}
+              onchange={(e) =>
+                updateTraderMandate({
+                  maxRiskPerTradePct: Number((e.currentTarget as HTMLInputElement).value) || 1.0
+                })}
+            />
+          </label>
+          <label class="mdr-field">
+            <span>Min R:R Ratio</span>
+            <input
+              type="number"
+              step="0.25"
+              min="0.5"
+              max="10"
+              value={traderMemory.mandate.minRiskReward}
+              onchange={(e) =>
+                updateTraderMandate({
+                  minRiskReward: Number((e.currentTarget as HTMLInputElement).value) || 1.5
+                })}
+            />
+          </label>
+          <label class="mdr-field">
+            <span>Max Daily Loss (%)</span>
+            <input
+              type="number"
+              step="0.5"
+              min="0.5"
+              max="15"
+              value={traderMemory.mandate.maxDailyLossPct}
+              onchange={(e) =>
+                updateTraderMandate({
+                  maxDailyLossPct: Number((e.currentTarget as HTMLInputElement).value) || 3.0
+                })}
+            />
+          </label>
+          <label class="mdr-field">
+            <span>Event Lock (min)</span>
+            <input
+              type="number"
+              step="15"
+              min="0"
+              max="180"
+              value={traderMemory.mandate.avoidRedFolderMinutes}
+              onchange={(e) =>
+                updateTraderMandate({
+                  avoidRedFolderMinutes: Number((e.currentTarget as HTMLInputElement).value) || 30
+                })}
+            />
+          </label>
+          <label class="mdr-field">
+            <span>Max Corr. USD</span>
+            <input
+              type="number"
+              step="1"
+              min="1"
+              max="6"
+              value={traderMemory.mandate.maxCorrelatedUsdPositions}
+              onchange={(e) =>
+                updateTraderMandate({
+                  maxCorrelatedUsdPositions: Number((e.currentTarget as HTMLInputElement).value) || 2
+                })}
+            />
+          </label>
+          <label class="mdr-field">
+            <span>Style</span>
+            <input
+              type="text"
+              value={traderMemory.mandate.tradingStyle}
+              onchange={(e) =>
+                updateTraderMandate({
+                  tradingStyle: (e.currentTarget as HTMLInputElement).value
+                })}
+            />
+          </label>
+        </div>
+
+        <div class="mdr-mem-section">
+          <div class="mdr-mem-label">Persistent Rules & Lessons (enforced on every prompt)</div>
+          <div class="mdr-mem-add">
+            <input
+              type="text"
+              placeholder="e.g. Never fade ADX > 35 on Gold..."
+              bind:value={newMemoryText}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddMemoryRule();
+                }
+              }}
+            />
+            <button type="button" onclick={handleAddMemoryRule}>Add</button>
+          </div>
+          {#if traderMemory.memories.length > 0}
+            <div class="mdr-mem-list">
+              {#each traderMemory.memories as mem (mem.id)}
+                <div class="mdr-mem-item">
+                  <span class="mdr-mem-cat">{mem.category}</span>
+                  <span class="mdr-mem-text">{mem.text}</span>
+                  <button
+                    class="mdr-mem-del"
+                    type="button"
+                    aria-label="Delete memory"
+                    onclick={() => removeTraderMemory(mem.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="mdr-mem-empty">
+              Tip: Tell Copilot "Remember: never risk over 0.5% during NFP week" or add a rule above.
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
 
     <!-- Main scrollable body -->
     <div bind:this={messagesEl} class="thread" class:empty={messages.length === 0}>
@@ -3377,5 +3557,248 @@
     font-size: 11px;
     font-weight: 600;
     color: var(--ai-secondary);
+  }
+
+  /* Mandate & Memory Subheader Button + Drawer */
+  .subheader-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+  }
+
+  .mandate-btn {
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--ai-border);
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--ai-secondary);
+    background: transparent;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .mandate-btn svg {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .mandate-btn:hover,
+  .mandate-btn.active {
+    color: var(--ai-text);
+    background: var(--ai-option-hover);
+    border-color: rgba(124, 92, 255, 0.48);
+  }
+
+  .mandate-count {
+    padding: 0 4px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    color: #ffffff;
+    background: #7c5cff;
+    line-height: 1.4;
+  }
+
+  .mandate-drawer {
+    margin: 4px 14px 6px;
+    padding: 10px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--ai-border);
+    background: var(--ai-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    max-height: 310px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .mdr-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .mdr-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ai-text);
+  }
+
+  .mdr-close {
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--ai-secondary);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+
+  .mdr-close:hover {
+    color: var(--ai-text);
+    background: var(--ai-option-hover);
+  }
+
+  .mdr-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .mdr-field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .mdr-field span {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--ai-secondary);
+  }
+
+  .mdr-field input {
+    width: 100%;
+    box-sizing: border-box;
+    height: 26px;
+    padding: 0 7px;
+    border: 1px solid var(--ai-border);
+    border-radius: 6px;
+    background: var(--ai-surface);
+    color: var(--ai-text);
+    font: inherit;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    outline: none;
+  }
+
+  .mdr-field input:focus {
+    border-color: #7c5cff;
+  }
+
+  .mdr-mem-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-top: 1px solid var(--ai-border-soft);
+    padding-top: 8px;
+  }
+
+  .mdr-mem-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ai-secondary);
+  }
+
+  .mdr-mem-add {
+    display: flex;
+    gap: 5px;
+  }
+
+  .mdr-mem-add input {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--ai-border);
+    border-radius: 6px;
+    background: var(--ai-surface);
+    color: var(--ai-text);
+    font: inherit;
+    font-size: 11.5px;
+    outline: none;
+  }
+
+  .mdr-mem-add input:focus {
+    border-color: #7c5cff;
+  }
+
+  .mdr-mem-add button {
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: #2962ff;
+    color: #ffffff;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .mdr-mem-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mdr-mem-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--ai-border-soft);
+    background: var(--ai-surface);
+    font-size: 11px;
+  }
+
+  .mdr-mem-cat {
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: #7c5cff;
+    background: rgba(124, 92, 255, 0.14);
+    flex: 0 0 auto;
+  }
+
+  .mdr-mem-text {
+    flex: 1;
+    min-width: 0;
+    color: var(--ai-text);
+    line-height: 1.3;
+  }
+
+  .mdr-mem-del {
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ai-secondary);
+    cursor: pointer;
+    flex: 0 0 18px;
+    display: grid;
+    place-items: center;
+  }
+
+  .mdr-mem-del:hover {
+    color: #f23645;
+    background: rgba(242, 54, 69, 0.14);
+  }
+
+  .mdr-mem-empty {
+    font-size: 11px;
+    color: var(--ai-secondary);
+    line-height: 1.35;
   }
 </style>

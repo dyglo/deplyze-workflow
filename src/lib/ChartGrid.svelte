@@ -2,6 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import type { PendingRangeAnalysisRequest } from './ai/types';
   import Chart, { type ChartQuote } from './Chart.svelte';
+  import ChartAiLevelsOverlay from './chart/ChartAiLevelsOverlay.svelte';
   import ChartRangeAnalysisOverlay from './chart/ChartRangeAnalysisOverlay.svelte';
   import { getLayoutById, type LayoutId } from './chart/layouts';
   import ChartTradeOverlay from './paper/ChartTradeOverlay.svelte';
@@ -238,6 +239,14 @@
         onDockOffsetChange={(px) => handlePaneDockOffset(idx, px)}
         onRequestClosePosition={(pos) => onRequestClosePosition?.(pos)}
         onRequestModifyPosition={(pos, field) => onRequestModifyPosition?.(pos, field)}
+      />
+
+      <ChartAiLevelsOverlay
+        {theme}
+        symbol={paneSymbol}
+        shortName={paneState?.shortName || extractShortSymbol(paneSymbol)}
+        interval={paneInterval}
+        leftToolbarCollapsed={idx > 0}
       />
 
       <ChartRangeAnalysisOverlay
