@@ -150,6 +150,23 @@ function canonicalizeSymbol(raw: string): { symbol: string; shortName: string } 
   return { symbol: cleaned, shortName: short };
 }
 
+const EMBED_SAFE_CHART_MAP: Record<string, string> = {
+  'TVC:DJI': 'OANDA:US30USD',
+  'DJ:DJI': 'OANDA:US30USD',
+  'TVC:SPX': 'OANDA:SPX500USD',
+  'SP:SPX': 'OANDA:SPX500USD',
+  'NASDAQ:NDX': 'OANDA:NAS100USD',
+  'TVC:DEU40': 'OANDA:DE30EUR',
+  'TVC:UKX': 'OANDA:UK100GBP',
+  'TVC:NI225': 'OANDA:JP225USD',
+  'TVC:US10Y': 'OANDA:USB10YUSD'
+};
+
+function toEmbedSafeChartSymbol(symbol: string): string {
+  const key = (symbol || '').trim().toUpperCase();
+  return EMBED_SAFE_CHART_MAP[key] ?? symbol;
+}
+
 function normalizeChartInterval(raw: string | undefined): string {
   const s = (raw ?? '60').trim().toUpperCase();
   if (s === '1M' || s === '1') return '1';
@@ -597,7 +614,7 @@ function sanitizeClientActions(
           const norm = canonicalizeSymbol(symStr);
           return {
             paneIndex: typeof pr.paneIndex === 'number' && Number.isFinite(pr.paneIndex) ? pr.paneIndex : idx,
-            symbol: norm.symbol,
+            symbol: toEmbedSafeChartSymbol(norm.symbol),
             interval: pr.interval ? normalizeChartInterval(String(pr.interval)) : undefined
           };
         })
@@ -1455,6 +1472,13 @@ async function executeServerTool(
     }
 
     const sortBy = String(args.sortBy ?? 'recommendAll');
+    if (sortBy === 'trappedPct' || crowdFilter || minTrapped !== null) {
+      rows = rows.filter(
+        (r) =>
+          r.crowdLongPct !== null &&
+          (r.trappedLongPct !== null || r.trappedShortPct !== null)
+      );
+    }
     rows.sort((a, b) => {
       if (sortBy === 'changePercent') return Math.abs(b.changePercent) - Math.abs(a.changePercent);
       if (sortBy === 'rsi14') return (b.rsi14 ?? 50) - (a.rsi14 ?? 50);

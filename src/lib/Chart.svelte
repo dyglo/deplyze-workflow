@@ -10,6 +10,39 @@
 
   const TV_INTERVAL_RE = /^(\d+[SMHDW]?|[DWMY])$/i;
 
+  const TV_EMBED_SAFE_MAP: Record<string, string> = {
+    'TVC:DJI': 'OANDA:US30USD',
+    'DJ:DJI': 'OANDA:US30USD',
+    DJI: 'OANDA:US30USD',
+    US30: 'OANDA:US30USD',
+    'TVC:SPX': 'OANDA:SPX500USD',
+    'SP:SPX': 'OANDA:SPX500USD',
+    SPX: 'OANDA:SPX500USD',
+    US500: 'OANDA:SPX500USD',
+    'NASDAQ:NDX': 'OANDA:NAS100USD',
+    NDX: 'OANDA:NAS100USD',
+    NAS100: 'OANDA:NAS100USD',
+    'TVC:DEU40': 'OANDA:DE30EUR',
+    'XETR:DAX': 'OANDA:DE30EUR',
+    DEU40: 'OANDA:DE30EUR',
+    DE40: 'OANDA:DE30EUR',
+    DE30: 'OANDA:DE30EUR',
+    'TVC:UKX': 'OANDA:UK100GBP',
+    'FTSE:UKX': 'OANDA:UK100GBP',
+    UKX: 'OANDA:UK100GBP',
+    UK100: 'OANDA:UK100GBP',
+    'TVC:NI225': 'OANDA:JP225USD',
+    NI225: 'OANDA:JP225USD',
+    JP225: 'OANDA:JP225USD',
+    'TVC:US10Y': 'OANDA:USB10YUSD',
+    US10Y: 'OANDA:USB10YUSD'
+  };
+
+  function resolveEmbedSafeTvSymbol(raw: string): string {
+    const key = (raw || '').trim().toUpperCase();
+    return TV_EMBED_SAFE_MAP[key] ?? raw;
+  }
+
   function normalizeInterval(raw: unknown): string | null {
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
       return String(Math.round(raw));
@@ -87,7 +120,10 @@
       if (win) {
         try {
           pendingExternalSwitch = { prev, until: Date.now() + 2500 };
-          win.postMessage({ name: 'set-symbol', data: { symbol } }, '*');
+          win.postMessage(
+            { name: 'set-symbol', data: { symbol: resolveEmbedSafeTvSymbol(symbol) } },
+            '*'
+          );
           return;
         } catch {
           pendingExternalSwitch = null;
@@ -163,7 +199,7 @@
     const options: Record<string, unknown> = {
       container_id: id,
       autosize: true,
-      symbol: sym,
+      symbol: resolveEmbedSafeTvSymbol(sym),
       interval: ivl,
       timezone: 'Africa/Nairobi',
       theme: currentTheme,

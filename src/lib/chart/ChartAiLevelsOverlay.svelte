@@ -375,13 +375,15 @@
 
     // De-overlap nearby left label tags vertically while keeping horizontal lines at exact price Y
     visibleItems.sort((a, b) => a.y - b.y);
-    const tagged = visibleItems.map((it) => ({ ...it, labelOffsetY: 0 }));
+    const tagged = visibleItems.map((it) => ({ ...it, labelOffsetY: 0, clearTopLeftDock: false }));
     const MIN_TAG_GAP_PX = 22;
     let lastTagY = -Infinity;
     for (const it of tagged) {
       const targetTagY = Math.max(it.y, lastTagY + MIN_TAG_GAP_PX);
       it.labelOffsetY = Math.min(28, targetTagY - it.y);
       lastTagY = it.y + it.labelOffsetY;
+      // Avoid overlapping TradingView's top-left Paper SELL/BUY order pills (~y < 142px)
+      it.clearTopLeftDock = it.y + it.labelOffsetY < 142;
     }
 
     return { visibleItems: tagged, aboveItems, belowItems };
@@ -511,6 +513,7 @@
           <div class="level-line"></div>
           <div
             class="level-tag-left"
+            class:clear-dock={item.clearTopLeftDock}
             style:transform={item.labelOffsetY ? `translateY(${item.labelOffsetY}px)` : undefined}
             title={item.level.note || `${item.level.label} @ ${item.level.price}`}
           >
@@ -672,6 +675,10 @@
     font-weight: 600;
     white-space: nowrap;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+  }
+
+  .level-tag-left.clear-dock {
+    left: 242px;
   }
 
   .ai-levels-overlay.light .level-tag-left {

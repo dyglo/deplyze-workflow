@@ -182,8 +182,21 @@
     onPaneInterval?.(idx, interval);
   }
 
+  let lastLayoutId = '';
+  let layoutChangedAt = 0;
+
+  $effect(() => {
+    const nextId = layoutId;
+    if (nextId !== lastLayoutId) {
+      lastLayoutId = nextId;
+      layoutChangedAt = Date.now();
+    }
+  });
+
   function syncActiveFromIframe() {
     if (!gridEl || layout.count <= 1) return;
+    // Ignore involuntary iframe focus steals right after switching multi-pane layouts
+    if (Date.now() - layoutChangedAt < 2500) return;
     const active = document.activeElement;
     if (!active || active.tagName !== 'IFRAME') return;
     const pane = active.closest<HTMLElement>('[data-pane-index]');
