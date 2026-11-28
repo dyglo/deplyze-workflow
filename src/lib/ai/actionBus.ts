@@ -379,7 +379,7 @@ export async function executeClientAction(
           };
           next.groups.push(targetGroup);
         }
-        next.activeGroupId = targetGroup.id;
+        // Keep the trader's currently active Watchlist selected so we never hijack their default Watchlist view.
       }
 
       const secName = (action.sectionName || targetGroup.sections[0]?.name || 'SETUPS').toUpperCase();

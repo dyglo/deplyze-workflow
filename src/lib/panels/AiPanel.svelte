@@ -106,6 +106,8 @@
   // Keep latest captured chart per assistant message ID in memory so "Save to Notes" includes the screenshot
   const capturedChartsByMsgId = new Map<string, string>();
   let activeAbort: AbortController | null = null;
+  let userScrolledUp = false;
+  let scrollRafId: number | null = null;
 
   let messagesEl: HTMLDivElement | undefined = $state();
   let textareaEl: HTMLTextAreaElement | undefined = $state();
@@ -176,6 +178,10 @@
     return () => {
       unsubMemory();
       activeAbort?.abort();
+      if (scrollRafId !== null) {
+        cancelAnimationFrame(scrollRafId);
+        scrollRafId = null;
+      }
       window.removeEventListener('pointerdown', onDocPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
@@ -232,7 +238,8 @@
     activeChatId = id;
     errorBanner = null;
     chatMenuOpen = false;
-    void scrollToBottom();
+    userScrolledUp = false;
+    void tick().then(() => scrollToBottom(true));
   }
 
   function deleteChat(id: string, e: MouseEvent) {
@@ -252,11 +259,31 @@
     streamStatus = '';
   }
 
-  async function scrollToBottom() {
-    await tick();
-    if (messagesEl) {
-      messagesEl.scrollTop = messagesEl.scrollHeight;
+  function handleThreadScroll() {
+    if (!messagesEl) return;
+    const distFromBottom =
+      messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+    userScrolledUp = distFromBottom > 48;
+  }
+
+  function handleThreadWheel(e: WheelEvent) {
+    if (e.deltaY < 0) {
+      userScrolledUp = true;
     }
+  }
+
+  function scrollToBottom(force = false) {
+    if (force) {
+      userScrolledUp = false;
+    } else if (userScrolledUp) {
+      return;
+    }
+    if (scrollRafId !== null) return;
+    scrollRafId = requestAnimationFrame(() => {
+      scrollRafId = null;
+      if (!messagesEl || (!force && userScrolledUp)) return;
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    });
   }
 
   function resizeTextarea() {
@@ -678,7 +705,7 @@
     const workspace = await buildWorkspaceSnapshot(agentHost);
     const pendingActionPromises: Promise<void>[] = [];
 
-    await scrollToBottom();
+    scrollToBottom(true);
 
     const controller = new AbortController();
     activeAbort = controller;
@@ -833,7 +860,9 @@
         return { ...c, messages: cleaned };
       });
       await saveAiChats(chats);
-      await scrollToBottom();
+      if (!userScrolledUp) {
+        scrollToBottom(false);
+      }
     }
   }
 
@@ -1091,7 +1120,13 @@
     {/if}
 
     <!-- Main scrollable body -->
-    <div bind:this={messagesEl} class="thread" class:empty={messages.length === 0}>
+    <div
+      bind:this={messagesEl}
+      class="thread"
+      class:empty={messages.length === 0}
+      onscroll={handleThreadScroll}
+      onwheel={handleThreadWheel}
+    >
       {#if messages.length === 0}
         <div class="empty-stage">
           <h2 class="greeting">Hi trader, the charts are always waiting. How can I help?</h2>
@@ -2070,13 +2105,23 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
+    overscroll-behavior: contain;
     padding: 12px 16px 14px;
-    scrollbar-width: none;
-    scroll-behavior: smooth;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ai-border) transparent;
   }
 
   .thread::-webkit-scrollbar {
-    display: none;
+    width: 6px;
+  }
+
+  .thread::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .thread::-webkit-scrollbar-thumb {
+    background: var(--ai-border);
+    border-radius: 999px;
   }
 
   .thread.empty {
@@ -2498,6 +2543,8 @@
     border: 1px solid var(--ai-border);
     border-radius: 9px;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
     scrollbar-width: thin;
   }
 

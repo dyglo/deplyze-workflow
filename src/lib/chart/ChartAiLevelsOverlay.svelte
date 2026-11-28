@@ -204,13 +204,21 @@
     }
   }
 
+  let lastCalibratedKey = '';
   $effect(() => {
-    if (levels.length > 0 && !isHidden && hostEl) {
-      paneHeight = hostEl.clientHeight || 540;
-      const t = setTimeout(() => {
-        void detectLivePriceYOnAxis();
-      }, 220);
-      return () => clearTimeout(t);
+    const count = levels.length;
+    const key = `${symKey}:${interval}:${count}`;
+    if (count > 0 && !isHidden && hostEl) {
+      untrack(() => {
+        paneHeight = hostEl?.clientHeight || 540;
+      });
+      if (key !== lastCalibratedKey) {
+        lastCalibratedKey = key;
+        const t = setTimeout(() => {
+          void detectLivePriceYOnAxis();
+        }, 750);
+        return () => clearTimeout(t);
+      }
     }
   });
 
@@ -233,17 +241,10 @@
       ro.observe(hostEl);
     }
 
-    const recalTimer = setInterval(() => {
-      if (levels.length > 0 && !isHidden && !draggingOffset) {
-        void detectLivePriceYOnAxis();
-      }
-    }, 5000);
-
     return () => {
       unsubLevels();
       unsubQuotes();
       ro?.disconnect();
-      clearInterval(recalTimer);
     };
   });
 
@@ -372,7 +373,18 @@
       });
     }
 
-    return { visibleItems, aboveItems, belowItems };
+    // De-overlap nearby left label tags vertically while keeping horizontal lines at exact price Y
+    visibleItems.sort((a, b) => a.y - b.y);
+    const tagged = visibleItems.map((it) => ({ ...it, labelOffsetY: 0 }));
+    const MIN_TAG_GAP_PX = 22;
+    let lastTagY = -Infinity;
+    for (const it of tagged) {
+      const targetTagY = Math.max(it.y, lastTagY + MIN_TAG_GAP_PX);
+      it.labelOffsetY = Math.min(28, targetTagY - it.y);
+      lastTagY = it.y + it.labelOffsetY;
+    }
+
+    return { visibleItems: tagged, aboveItems, belowItems };
   });
 
   function onNudgeDown(e: PointerEvent) {
@@ -497,7 +509,11 @@
           style:--lv-color={item.color}
         >
           <div class="level-line"></div>
-          <div class="level-tag-left" title={item.level.note || `${item.level.label} @ ${item.level.price}`}>
+          <div
+            class="level-tag-left"
+            style:transform={item.labelOffsetY ? `translateY(${item.labelOffsetY}px)` : undefined}
+            title={item.level.note || `${item.level.label} @ ${item.level.price}`}
+          >
             <span class="lt-badge">{kindShortBadge(item.level.kind)}</span>
             <span class="lt-label">{item.level.label}</span>
             <button
