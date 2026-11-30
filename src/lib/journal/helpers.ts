@@ -163,7 +163,10 @@ export function isJournalTradeEntry(entry: PlaybookEntry): boolean {
   if (entry.sourceKind === 'note') {
     return typeof entry.pnlUsd === 'number' && Number.isFinite(entry.pnlUsd);
   }
-  return true;
+  return (
+    (typeof entry.pnlUsd === 'number' && Number.isFinite(entry.pnlUsd)) ||
+    (typeof entry.rMultiple === 'number' && Number.isFinite(entry.rMultiple))
+  );
 }
 
 export interface JournalDaySummary {
@@ -303,8 +306,8 @@ export function getHeatmapCellStyle(
   if (!summary || summary.empty) {
     return isLight
       ? {
-          bg: '#f5f6f8',
-          border: 'rgba(15, 23, 42, 0.07)',
+          bg: '#f6f7f9',
+          border: '#e6e9ef',
           dayText: '#7c8494',
           pnlText: '#131722',
           tradesText: '#6a7282',
@@ -312,8 +315,8 @@ export function getHeatmapCellStyle(
           hatched: false
         }
       : {
-          bg: '#131416',
-          border: 'rgba(255, 255, 255, 0.04)',
+          bg: '#0c0d0e',
+          border: 'rgba(255, 255, 255, 0.075)',
           dayText: '#686d76',
           pnlText: '#e4e4e7',
           tradesText: '#686d76',

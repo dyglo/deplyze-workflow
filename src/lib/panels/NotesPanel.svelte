@@ -499,7 +499,8 @@
   function resizeTextarea() {
     if (!bodyEl) return;
     bodyEl.style.height = 'auto';
-    bodyEl.style.height = `${Math.max(160, bodyEl.scrollHeight)}px`;
+    const floor = fullscreen ? 64 : 160;
+    bodyEl.style.height = `${Math.max(floor, bodyEl.scrollHeight)}px`;
   }
 
   function isPointInPanel(x: number, y: number): boolean {
@@ -789,6 +790,16 @@
                         <span>{note.symbol}</span>
                       </span>
                       <span class="row-time">{formatTime(note.createdAt)}</span>
+                      {#if fullscreen && note.attachments.length > 0}
+                        <span class="row-att-badge" title="{note.attachments.length} attached chart(s)">
+                          <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <rect x="2" y="3" width="12" height="10" rx="2" />
+                            <circle cx="5.75" cy="6.5" r="1" />
+                            <path d="m3.5 11.5 2.75-2.75 2 2 1.75-1.75 2.5 2.5" />
+                          </svg>
+                          {note.attachments.length}
+                        </span>
+                      {/if}
                     </div>
 
                     <div class="row-actions">
@@ -851,7 +862,7 @@
                     <div class="note-row-excerpt">{cleanNoteExcerpt(note.body)}</div>
                   {/if}
 
-                  {#if note.attachments.length > 0}
+                  {#if !fullscreen && note.attachments.length > 0}
                     <div class="row-cover-wrap">
                       <img
                         class="row-cover-img"
@@ -921,6 +932,7 @@
 
               <button
                 class="icon-action"
+                class:labeled={fullscreen}
                 class:starred={Boolean(playbookNoteIds[activeNote.id])}
                 type="button"
                 aria-label={playbookNoteIds[activeNote.id] ? 'Update in Journal' : 'Save to Journal'}
@@ -930,10 +942,14 @@
                 <svg viewBox="0 0 20 20" aria-hidden="true">
                   <path d="m10 3.25 2.05 4.2 4.6.65-3.32 3.25.78 4.6L10 13.75 5.89 15.95l.78-4.6L3.35 8.1l4.6-.65L10 3.25Z" />
                 </svg>
+                {#if fullscreen}
+                  <span>{playbookNoteIds[activeNote.id] ? 'In Journal' : 'Journal'}</span>
+                {/if}
               </button>
 
               <button
                 class="icon-action"
+                class:labeled={fullscreen}
                 class:pinned={activeNote.pinned}
                 type="button"
                 aria-label={activeNote.pinned ? 'Unpin note' : 'Pin note'}
@@ -944,10 +960,14 @@
                 <svg viewBox="0 0 20 20" aria-hidden="true">
                   <path d="M12.5 3.75 16.25 7.5l-1.5 1.5-1.15-.35-2.6 2.6.6 2.65-1.25 1.25-2.75-2.75L4 16l3.6-3.6-2.75-2.75 1.25-1.25 2.65.6 2.6-2.6-.35-1.15 1.5-1.5Z" />
                 </svg>
+                {#if fullscreen}
+                  <span>{activeNote.pinned ? 'Pinned' : 'Pin'}</span>
+                {/if}
               </button>
 
               <button
                 class="icon-action"
+                class:labeled={fullscreen}
                 type="button"
                 aria-label="Attach screenshot"
                 title="Attach image"
@@ -958,6 +978,9 @@
                   <circle cx="7.5" cy="8.25" r="1.25" />
                   <path d="m4.5 14 3.5-3.5 2.5 2.5 2-2 3 3" />
                 </svg>
+                {#if fullscreen}
+                  <span>Chart</span>
+                {/if}
               </button>
 
               <button
@@ -1233,10 +1256,124 @@
   }
 
   .notes-panel.fullscreen .notes-list-pane {
-    flex: 0 0 340px;
-    width: 340px;
-    border-right: 1px solid var(--np-border);
+    flex: 0 0 316px;
+    width: 316px;
+    border-right: 1px solid var(--dark-border-subtle);
     padding-top: 12px;
+  }
+
+  .notes-panel.fullscreen.light .notes-list-pane {
+    border-right-color: #e6e9ef;
+  }
+
+  .notes-panel.fullscreen .toolbar {
+    height: 32px;
+    flex: 0 0 32px;
+    padding: 0 12px;
+    margin-bottom: 10px;
+  }
+
+  .notes-panel.fullscreen .search-box {
+    height: 32px;
+    border-radius: 7px;
+  }
+
+  .notes-panel.fullscreen .search-input {
+    font-size: 12.5px;
+  }
+
+  .notes-panel.fullscreen .new-button {
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 7px;
+    border: 0;
+    background: var(--np-pill-active-bg);
+    color: var(--np-pill-active-text);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .notes-panel.fullscreen .new-button:hover {
+    opacity: 0.9;
+    background: var(--np-pill-active-bg);
+  }
+
+  .notes-panel.fullscreen .tab-pills {
+    padding: 0 12px 10px;
+    gap: 6px;
+    border-bottom: 1px solid var(--dark-border-subtle);
+  }
+
+  .notes-panel.fullscreen.light .tab-pills {
+    border-bottom-color: #e6e9ef;
+  }
+
+  .notes-panel.fullscreen .pill {
+    height: 26px;
+    padding: 0 11px;
+    font-size: 12px;
+    border-radius: 999px;
+  }
+
+  .notes-panel.fullscreen .notes-list {
+    padding: 4px 8px 16px;
+  }
+
+  .notes-panel.fullscreen .date-heading {
+    height: auto;
+    margin-left: 0;
+    padding: 12px 8px 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--np-secondary);
+    background: transparent;
+    border-left: 0;
+    border-bottom: 0;
+  }
+
+  .notes-panel.fullscreen .note-row {
+    padding: 9px 10px 10px;
+    border-bottom: 0;
+    border-radius: 8px;
+    gap: 5px;
+    margin-bottom: 2px;
+  }
+
+  .notes-panel.fullscreen .note-row-title {
+    font-size: 13px;
+    line-clamp: 1;
+    -webkit-line-clamp: 1;
+  }
+
+  .notes-panel.fullscreen .note-row-excerpt {
+    font-size: 12px;
+    line-height: 1.42;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+  }
+
+  .row-att-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--np-secondary);
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--np-pill-bg);
+  }
+
+  .row-att-badge svg {
+    width: 11px;
+    height: 11px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 
   .notes-panel.fullscreen .notes-editor-pane {
@@ -1252,6 +1389,23 @@
     padding-left: 6px;
   }
 
+  .icon-action.labeled {
+    width: auto;
+    height: 28px;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .icon-action.labeled svg {
+    width: 14px;
+    height: 14px;
+  }
+
   .editor-content-inner {
     display: flex;
     flex-direction: column;
@@ -1260,7 +1414,7 @@
   }
 
   .notes-panel.fullscreen .editor-scroll {
-    padding: 24px 36px 44px;
+    padding: 24px 36px 40px;
     scrollbar-width: thin;
   }
 
@@ -1269,68 +1423,90 @@
   }
 
   .notes-panel.fullscreen .editor-content-inner {
-    max-width: 1120px;
+    max-width: 1160px;
     margin: 0 auto;
-    gap: 14px;
+    gap: 12px;
   }
 
   .notes-panel.fullscreen .editor-bar {
-    height: 44px;
-    flex: 0 0 44px;
+    height: 42px;
+    flex: 0 0 42px;
     padding: 0 20px 0 18px;
+    border-bottom-color: var(--dark-border-subtle);
+  }
+
+  .notes-panel.fullscreen.light .editor-bar {
+    border-bottom-color: #e6e9ef;
   }
 
   .notes-panel.fullscreen .editor-title {
-    font-size: 22px;
+    font-size: 24px;
     font-weight: 650;
     letter-spacing: -0.02em;
     line-height: 1.25;
+    max-width: 820px;
   }
 
   .notes-panel.fullscreen .editor-body {
     font-size: 14.5px;
-    line-height: 1.68;
-    min-height: 180px;
+    line-height: 1.66;
+    min-height: 64px;
+    max-width: 820px;
   }
 
   .notes-panel.fullscreen .attachments-grid {
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
     gap: 16px;
-    margin-top: 10px;
+    margin-top: 8px;
   }
 
   .notes-panel.fullscreen .attachments-grid.single {
-    grid-template-columns: minmax(0, 760px);
+    grid-template-columns: minmax(0, 920px);
+  }
+
+  .notes-panel.fullscreen .attachment-card {
+    background: var(--dark-bg-media);
+    border-color: var(--dark-border-subtle);
+  }
+
+  .notes-panel.fullscreen.light .attachment-card {
+    background: #f5f6f9;
+    border-color: #e2e6ee;
   }
 
   .notes-panel.fullscreen .attachment-preview img {
-    aspect-ratio: 16 / 10;
-    max-height: 360px;
-  }
-
-  .notes-panel.fullscreen .attachments-grid.single .attachment-preview img {
-    aspect-ratio: auto;
-    max-height: 520px;
+    aspect-ratio: 16 / 9;
+    max-height: 440px;
     object-fit: contain;
     background: var(--dark-bg-media);
   }
 
-  .notes-panel.fullscreen.light .attachments-grid.single .attachment-preview img {
-    background: #f4f5f8;
+  .notes-panel.fullscreen.light .attachment-preview img {
+    background: #f5f6f9;
   }
 
-  .notes-panel.fullscreen .row-cover-img {
-    max-height: 112px;
+  .notes-panel.fullscreen .attachments-grid.single .attachment-preview img {
+    aspect-ratio: auto;
+    max-height: 560px;
+    object-fit: contain;
+  }
+
+  .notes-panel.fullscreen .attach-dropzone {
+    align-self: flex-start;
+    width: auto;
+    height: 32px;
+    padding: 0 14px;
+    margin-top: 6px;
+    border-radius: 7px;
+    font-size: 11.5px;
   }
 
   .note-row.selected {
     background: var(--dark-bg-surface-alt);
-    box-shadow: inset 3px 0 0 var(--np-heading-accent);
   }
 
   .notes-panel.light .note-row.selected {
-    background: #f2f4f8;
-    box-shadow: inset 3px 0 0 #131722;
+    background: #eef1f6;
   }
 
   .wide-empty-editor {

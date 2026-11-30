@@ -103,7 +103,6 @@
   const allSetupTypes = $derived(getAllSetupTypes(playbookState));
   const liveEntries = $derived(playbookState.entries.filter((e) => !e.simulated));
   const simulatedCount = $derived(playbookState.entries.filter((e) => e.simulated).length);
-  const edge = $derived(computePlaybookEdge(liveEntries));
 
   const scopedEntries = $derived.by(() => {
     if (sourceScope === 'live') return playbookState.entries.filter((e) => !e.simulated);
@@ -112,6 +111,7 @@
   });
 
   const scopedTradeEntries = $derived(scopedEntries.filter((e) => isJournalTradeEntry(e)));
+  const edge = $derived(computePlaybookEdge(scopedTradeEntries, { includeSimulated: sourceScope !== 'live' }));
   const savedNotesEntries = $derived(
     playbookState.entries
       .filter((e) => e.sourceKind === 'note')
@@ -646,14 +646,16 @@
                 {showWeekends ? '7D' : '5D'}
               </button>
 
-              <button
-                type="button"
-                class="util-btn strong"
-                title="Log or edit selected day P&L"
-                onclick={() => openLogModal(selectedDateIso, null)}
-              >
-                Log Day
-              </button>
+              {#if !fullscreen}
+                <button
+                  type="button"
+                  class="rail-log-btn"
+                  title="Log trade for selected day (E)"
+                  onclick={() => openLogModal(selectedDateIso, null)}
+                >
+                  + Log Trade
+                </button>
+              {/if}
             </div>
           </header>
 
@@ -822,14 +824,6 @@
               <button
                 type="button"
                 class="ft-action"
-                title="Add another trade on {selectedDateLabel}"
-                onclick={() => openLogModal(selectedDateIso, '__new__')}
-              >
-                + Trade
-              </button>
-              <button
-                type="button"
-                class="ft-action"
                 onclick={() => openLogModal(selectedDateIso, null)}
               >
                 <span>Edit</span>
@@ -842,27 +836,17 @@
           </footer>
         </section>
 
-        <p class="kbd-hint">
-          Click any day or use arrow keys • Press <span class="mono">E</span> to log trade
-        </p>
-
         <!-- Selected Day Trades & Saved Notes Inspector -->
         <div class="day-inspector">
           <div class="insp-head">
             <span class="insp-title">{selectedDateLabel} Activity</span>
-            <button
-              type="button"
-              class="insp-add"
-              onclick={() => openLogModal(selectedDateIso, '__new__')}
-            >
-              + Add Trade
-            </button>
+            <span class="kbd-inline">Arrows navigate · <span class="mono">E</span> log</span>
           </div>
 
           {#if selectedSummary.trades.length === 0 && selectedSummary.linkedNotes.length === 0}
             <div class="insp-empty">
               No trades or saved notes on {selectedDateLabel}. Press <strong>E</strong> or click
-              <strong>Log Day</strong> to record a trade.
+              <strong>+ Log Trade</strong> to record a trade.
             </div>
           {:else}
             {#each selectedSummary.trades as tr (tr.id)}
@@ -1578,35 +1562,26 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 10px 14px 20px;
+    padding: 8px 16px 20px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 14px;
   }
 
   .journal-root.fullscreen .calendar-column {
     flex: 0 0 56%;
     max-width: 780px;
-    padding: 18px 22px 28px;
+    padding: 14px 22px 24px;
     border-right: 1px solid var(--jr-border);
   }
 
-  /* Exact Trading P&L Calendar Shell */
+  /* Flat Trading P&L Calendar directly on App Background */
   .calendar-shell {
-    border-radius: 18px;
-    padding: 16px;
-    background: linear-gradient(180deg, var(--jr-shell-top) 0%, var(--jr-shell-bot) 100%);
-    border: 1px solid var(--jr-shell-border);
-    box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.45);
-  }
-
-  .journal-root.light .calendar-shell {
-    box-shadow: 0 10px 28px -12px rgba(15, 23, 42, 0.12);
-  }
-
-  .journal-root.fullscreen .calendar-shell {
-    border-radius: 20px;
-    padding: 20px 22px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    box-shadow: none;
   }
 
   .cal-header {
@@ -1614,7 +1589,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
   }
 
   .month-nav {
@@ -1687,9 +1662,22 @@
     color: var(--jr-strong);
   }
 
-  .util-btn.strong {
-    color: var(--jr-strong);
-    background: rgba(128, 128, 128, 0.12);
+  .rail-log-btn {
+    height: 28px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--jr-strong);
+    color: var(--jr-bg);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 140ms ease;
+  }
+
+  .rail-log-btn:hover {
+    opacity: 0.9;
   }
 
   /* Stats Summary Bar */
@@ -1756,9 +1744,9 @@
 
   .day-cell {
     position: relative;
-    border-radius: 10px;
-    padding: 7px 8px;
-    min-height: 68px;
+    border-radius: 8px;
+    padding: 6px 8px;
+    min-height: 62px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
@@ -1770,8 +1758,8 @@
   }
 
   .journal-root.fullscreen .day-cell {
-    min-height: 86px;
-    padding: 9px 10px;
+    min-height: 74px;
+    padding: 8px 10px;
   }
 
   .day-cell.day-empty {
@@ -1880,9 +1868,10 @@
 
   /* Selected Day Footer Strip */
   .selected-day-bar {
-    margin-top: 14px;
-    padding-top: 12px;
+    margin-top: 12px;
+    padding: 10px 2px;
     border-top: 1px solid var(--jr-border);
+    border-bottom: 1px solid var(--jr-border);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -1979,69 +1968,52 @@
     stroke-linejoin: round;
   }
 
-  .kbd-hint {
-    margin: 0;
-    text-align: center;
+  .kbd-inline {
     font-size: 10.5px;
     color: var(--jr-dim);
     user-select: none;
   }
 
-  /* Selected Day Activity Inspector */
+  /* Selected Day Activity Inspector (Flat Hairline Rows) */
   .day-inspector {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
 
   .insp-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 2px 2px 0;
+    padding: 0 2px 4px;
   }
 
   .insp-title {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--jr-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  }
-
-  .insp-add {
-    border: 1px solid var(--jr-border);
-    border-radius: 7px;
-    background: transparent;
-    color: var(--jr-text);
-    padding: 3px 9px;
-    font: inherit;
     font-size: 11px;
-    font-weight: 500;
-    cursor: pointer;
+    font-weight: 600;
+    color: var(--jr-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
   }
 
   .insp-empty {
-    padding: 14px 12px;
-    border-radius: 12px;
-    border: 1px dashed var(--jr-border);
+    padding: 14px 4px;
     font-size: 12px;
     color: var(--jr-dim);
-    text-align: center;
   }
 
   .day-card {
-    padding: 11px 12px;
-    border-radius: 12px;
-    border: 1px solid var(--jr-border);
-    background: var(--jr-card-bg);
+    padding: 11px 4px;
+    border-top: 1px solid var(--jr-border);
+    background: transparent;
     display: flex;
     flex-direction: column;
     gap: 7px;
   }
 
   .day-card.note-card {
-    border-left: 2.5px solid #f59e0b;
+    padding-left: 10px;
+    border-left: 2px solid #f59e0b;
   }
 
   .dc-top {

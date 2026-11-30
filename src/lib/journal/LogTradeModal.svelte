@@ -981,24 +981,22 @@
 
 <style>
   .modal-backdrop {
-    --m-bg: #111215;
-    --m-sub-bg: #0e0f12;
-    --m-inp-bg: #0a0b0d;
-    --m-dd-bg: #16181c;
-    --m-border: rgba(255, 255, 255, 0.1);
-    --m-border-soft: rgba(255, 255, 255, 0.07);
-    --m-text: #f4f4f5;
-    --m-muted: #a1a1aa;
-    --m-dim: #71717a;
-    --m-cta-bg: #f4f4f5;
-    --m-cta-fg: #09090b;
+    --m-bg: var(--dark-bg-glass);
+    --m-sub-bg: rgba(255, 255, 255, 0.025);
+    --m-inp-bg: var(--dark-bg-input-glass);
+    --m-dd-bg: var(--dark-bg-glass-strong);
+    --m-border: var(--dark-border-control);
+    --m-border-soft: var(--dark-border-subtle);
+    --m-text: var(--dark-text-strong);
+    --m-muted: var(--dark-text-soft);
+    --m-dim: var(--dark-text-secondary);
+    --m-cta-bg: var(--dark-cta-bg);
+    --m-cta-fg: var(--dark-cta-fg);
 
     position: fixed;
     inset: 0;
     z-index: 220;
-    background: rgba(0, 0, 0, 0.76);
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
+    background: rgba(0, 0, 0, 0.34);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1006,29 +1004,38 @@
   }
 
   .modal-backdrop.light {
-    --m-bg: #ffffff;
-    --m-sub-bg: #f6f7f9;
-    --m-inp-bg: #f4f5f8;
-    --m-dd-bg: #ffffff;
+    --m-bg: rgba(255, 255, 255, 0.92);
+    --m-sub-bg: rgba(15, 23, 42, 0.025);
+    --m-inp-bg: rgba(255, 255, 255, 0.82);
+    --m-dd-bg: rgba(255, 255, 255, 0.98);
     --m-border: #dce0e8;
     --m-border-soft: #e7eaf0;
     --m-text: #131722;
     --m-muted: #5d6473;
-    --m-dim: #7c8494;
+    --m-dim: #787b86;
     --m-cta-bg: #131722;
     --m-cta-fg: #ffffff;
-    background: rgba(15, 23, 42, 0.42);
+    background: rgba(15, 23, 42, 0.2);
   }
 
   .modal-card {
     width: 100%;
     max-width: 860px;
-    border-radius: 20px;
+    border-radius: 12px;
     background: var(--m-bg);
     color: var(--m-text);
-    border: 1px solid var(--m-border);
-    box-shadow: 0 28px 70px -14px rgba(0, 0, 0, 0.72);
+    border: 1px solid var(--dark-border-glass);
+    -webkit-backdrop-filter: blur(22px) saturate(135%);
+    backdrop-filter: blur(22px) saturate(135%);
+    box-shadow: var(--dark-shadow-modal);
     overflow: visible;
+  }
+
+  .modal-backdrop.light .modal-card {
+    border-color: #e0e3eb;
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+    backdrop-filter: blur(20px) saturate(140%);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.08);
   }
 
   .modal-card.compact {
@@ -1782,7 +1789,7 @@
     padding: 12px 20px;
     border-top: 1px solid var(--m-border-soft);
     background: var(--m-sub-bg);
-    border-radius: 0 0 20px 20px;
+    border-radius: 0 0 12px 12px;
     display: flex;
     align-items: center;
     justify-content: space-between;
