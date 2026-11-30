@@ -63,10 +63,10 @@ export async function sendDesktopNotification(title: string, body: string): Prom
   if (typeof window !== 'undefined' && 'Notification' in window) {
     try {
       if (Notification.permission === 'granted') {
-        new Notification(title, { body });
+        new Notification(title, { body, icon: '/favicon.svg' });
       } else if (Notification.permission !== 'denied') {
         const perm = await Notification.requestPermission();
-        if (perm === 'granted') new Notification(title, { body });
+        if (perm === 'granted') new Notification(title, { body, icon: '/favicon.svg' });
       }
     } catch {
       // ignore

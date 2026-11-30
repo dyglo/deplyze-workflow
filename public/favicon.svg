@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="115" fill="#000000"/>
+  <!-- Open D-Arch with Centered Circular Negative-Space Cutout -->
+  <path fill-rule="evenodd" d="M 98 156 H 178 A 100 100 0 0 1 178 356 H 98 Z M 188 212 A 44 44 0 1 0 188 300 A 44 44 0 1 0 188 212 Z" fill="#FFFFFF"/>
+  <!-- Bold Slanted Bar -->
+  <path d="M 346 156 H 414 L 340 356 H 272 Z" fill="#FFFFFF"/>
+</svg>

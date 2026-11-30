@@ -37,10 +37,19 @@
     theme: 'dark' | 'light';
     activeSymbol: string;
     activeFullSymbol: string;
+    fullscreen?: boolean;
+    onToggleFullscreen?: () => void;
     onClose: () => void;
   }
 
-  let { theme, activeSymbol, activeFullSymbol, onClose }: Props = $props();
+  let {
+    theme,
+    activeSymbol,
+    activeFullSymbol,
+    fullscreen = false,
+    onToggleFullscreen,
+    onClose
+  }: Props = $props();
 
   let notes = $state<Note[]>([]);
   let imagesDir = $state('');
@@ -622,15 +631,22 @@
 
   $effect(() => {
     void activeNote?.body;
+    void fullscreen;
     if (activeNote && bodyEl) {
-      resizeTextarea();
+      queueMicrotask(resizeTextarea);
+    }
+  });
+
+  $effect(() => {
+    if (fullscreen && loaded && !activeNoteId && filteredNotes.length > 0) {
+      activeNoteId = filteredNotes[0].id;
     }
   });
 </script>
 
 <svelte:window onpaste={handlePaste} onkeydown={handleWindowKeyDown} />
 
-<PanelShell {theme} title="Notes" onClose={handlePanelClose}>
+<PanelShell {theme} title="Notes" {fullscreen} {onToggleFullscreen} onClose={handlePanelClose}>
   {#snippet icon()}
     <svg viewBox="0 0 20 20" aria-hidden="true">
       <path d="M2.75 6h5.5M4.25 9.25h2.75" />
@@ -644,383 +660,435 @@
     data-notes-panel="true"
     class="notes-panel"
     class:light={theme === 'light'}
+    class:fullscreen
     ondragenter={handleDragEnter}
     ondragover={handleDragOver}
     ondragleave={handleDragLeave}
     ondrop={handleDrop}
   >
-    {#if activeNote}
-      <!-- Editor View -->
-      <div class="editor-bar">
-        <button class="back-button" type="button" onclick={backToList}>
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M12.25 5.25 7.5 10l4.75 4.75" />
-          </svg>
-          <span>Notes</span>
-        </button>
-
-        <div class="editor-actions">
-          <span class="save-status">
-            {playbookSavedId === activeNote.id ? 'In Playbook' : saving ? 'Saving…' : 'Saved'}
-          </span>
-
-          <button
-            class="icon-action"
-            class:starred={Boolean(playbookNoteIds[activeNote.id])}
-            type="button"
-            aria-label={playbookNoteIds[activeNote.id] ? 'Update in Playbook' : 'Save to Playbook'}
-            title={playbookNoteIds[activeNote.id] ? 'Saved in Playbook (click to sync)' : 'Save to Playbook'}
-            onclick={() => void handleSaveNoteToPlaybook(activeNote)}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="m10 3.25 2.05 4.2 4.6.65-3.32 3.25.78 4.6L10 13.75 5.89 15.95l.78-4.6L3.35 8.1l4.6-.65L10 3.25Z" />
+    <div class="notes-workspace">
+      <!-- List Pane (kept mounted across transitions to preserve scrollTop) -->
+      <div class="notes-list-pane" class:pane-hidden={!fullscreen && Boolean(activeNote)}>
+        <div class="toolbar">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="9" cy="9" r="5.25" />
+              <path d="m13 13 3.5 3.5" />
             </svg>
-          </button>
-
-          <button
-            class="icon-action"
-            class:pinned={activeNote.pinned}
-            type="button"
-            aria-label={activeNote.pinned ? 'Unpin note' : 'Pin note'}
-            title={activeNote.pinned ? 'Unpin' : 'Pin'}
-            aria-pressed={activeNote.pinned}
-            onclick={() => togglePin(activeNote.id)}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <path d="M12.5 3.75 16.25 7.5l-1.5 1.5-1.15-.35-2.6 2.6.6 2.65-1.25 1.25-2.75-2.75L4 16l3.6-3.6-2.75-2.75 1.25-1.25 2.65.6 2.6-2.6-.35-1.15 1.5-1.5Z" />
-            </svg>
-          </button>
-
-          <button
-            class="icon-action"
-            type="button"
-            aria-label="Attach screenshot"
-            title="Attach image"
-            onclick={() => fileInputEl?.click()}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <rect x="3" y="4" width="14" height="12" rx="2.5" />
-              <circle cx="7.5" cy="8.25" r="1.25" />
-              <path d="m4.5 14 3.5-3.5 2.5 2.5 2-2 3 3" />
-            </svg>
-          </button>
-
-          <button
-            class="icon-action danger"
-            type="button"
-            aria-label="Delete note"
-            title="Delete (Ctrl+Z undo for 3m · Shift+Click to delete permanently)"
-            onclick={(e) => softDeleteNote(activeNote.id, e.shiftKey)}
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true">
-              <ellipse cx="10" cy="5.25" rx="4.75" ry="1.75" />
-              <path d="M5.25 5.25l.9 9.4a2.35 2.35 0 0 0 2.35 2.1h3a2.35 2.35 0 0 0 2.35-2.1l.9-9.4" />
-              <path d="m8.6 10.35 2.8 2.8m0-2.8-2.8 2.8" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="editor-scroll">
-        <div class="editor-meta">
-          <span class="meta-date">
-            {formatShortDate(activeNote.date)} · {formatTime(activeNote.createdAt)}
-          </span>
-
-          {#if editingSymbol}
             <input
-              bind:this={symbolInputEl}
-              class="symbol-input"
+              class="search-input"
               type="text"
-              maxlength={16}
-              bind:value={symbolDraft}
-              onblur={commitSymbolEdit}
-              onkeydown={(e) => {
-                if (e.key === 'Enter') commitSymbolEdit();
-                if (e.key === 'Escape') editingSymbol = false;
-              }}
+              placeholder="Search notes…"
+              bind:value={searchQuery}
             />
-          {:else}
-            <button
-              class="symbol-chip"
-              type="button"
-              title="Click to edit symbol"
-              onclick={startSymbolEdit}
-            >
-              <SymbolIcon symbol={activeNote.symbol} size={14} />
-              <span>{activeNote.symbol}</span>
-            </button>
-          {/if}
-        </div>
-
-        <input
-          bind:this={titleInputEl}
-          class="editor-title"
-          type="text"
-          placeholder="Note title"
-          value={activeNote.title}
-          oninput={(e) => {
-            activeNote.title = (e.currentTarget as HTMLInputElement).value;
-            touchNote(activeNote);
-          }}
-        />
-
-        <textarea
-          bind:this={bodyEl}
-          class="editor-body"
-          placeholder="Write your findings, or press Ctrl+V to paste a screenshot…"
-          value={activeNote.body}
-          oninput={(e) => {
-            activeNote.body = (e.currentTarget as HTMLTextAreaElement).value;
-            resizeTextarea();
-            touchNote(activeNote);
-          }}
-        ></textarea>
-
-        {#if activeNote.attachments.length > 0}
-          <div
-            class="attachments-grid"
-            class:single={activeNote.attachments.length === 1}
-          >
-            {#each activeNote.attachments as att, idx (att.id)}
-              <div class="attachment-card">
-                <button
-                  class="attachment-preview"
-                  type="button"
-                  aria-label="Open screenshot {idx + 1}"
-                  onclick={() => (lightboxState = { index: idx })}
-                >
-                  <img src={getImageUrl(att.filename, imagesDir)} alt="Chart screenshot" />
-                </button>
-                <button
-                  class="attachment-remove"
-                  type="button"
-                  aria-label="Remove screenshot"
-                  title="Remove"
-                  onclick={() => void removeAttachment(activeNote, att)}
-                >
-                  <svg viewBox="0 0 12 12" aria-hidden="true">
-                    <path d="m3 3 6 6m0-6-6 6" />
-                  </svg>
-                </button>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        <button
-          class="attach-dropzone"
-          type="button"
-          onclick={() => fileInputEl?.click()}
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M10 4.5v11M4.5 10h11" />
-          </svg>
-          <span>Paste screenshot (Ctrl+V) or drop image</span>
-        </button>
-      </div>
-    {:else}
-      <!-- List View -->
-      <div class="toolbar">
-        <div class="search-box">
-          <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true">
-            <circle cx="9" cy="9" r="5.25" />
-            <path d="m13 13 3.5 3.5" />
-          </svg>
-          <input
-            class="search-input"
-            type="text"
-            placeholder="Search notes…"
-            bind:value={searchQuery}
-          />
-          {#if searchQuery}
-            <button
-              class="search-clear"
-              type="button"
-              aria-label="Clear search"
-              onclick={() => (searchQuery = '')}
-            >
-              <svg viewBox="0 0 12 12" aria-hidden="true">
-                <path d="m3 3 6 6m0-6-6 6" />
-              </svg>
-            </button>
-          {/if}
-        </div>
-
-        <button class="new-button" type="button" onclick={() => createNewNote(true)}>
-          <svg viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M8 3.25v9.5M3.25 8h9.5" />
-          </svg>
-          <span>New</span>
-        </button>
-      </div>
-
-      <div class="tab-pills" role="tablist" aria-label="Notes filter">
-        <button
-          class="pill"
-          class:active={activeTab === 'all'}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'all'}
-          onclick={() => (activeTab = 'all')}
-        >
-          All
-        </button>
-
-        <button
-          class="pill"
-          class:active={activeTab === 'symbol'}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'symbol'}
-          onclick={() => (activeTab = 'symbol')}
-        >
-          <span>{activeSymbol}</span>
-          {#if symbolCount > 0}
-            <span class="pill-count">{symbolCount}</span>
-          {/if}
-        </button>
-
-        <button
-          class="pill"
-          class:active={activeTab === 'pinned'}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'pinned'}
-          onclick={() => (activeTab = 'pinned')}
-        >
-          Pinned
-        </button>
-      </div>
-
-      <div class="notes-list">
-        {#if !loaded}
-          <div class="empty-state">Loading notes…</div>
-        {:else if groupedNotes.length === 0}
-          <div class="empty-state">
-            {#if searchQuery.trim()}
-              <p>No notes match “{searchQuery.trim()}”</p>
-              <button class="empty-action" type="button" onclick={() => (searchQuery = '')}>
-                Clear search
+            {#if searchQuery}
+              <button
+                class="search-clear"
+                type="button"
+                aria-label="Clear search"
+                onclick={() => (searchQuery = '')}
+              >
+                <svg viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="m3 3 6 6m0-6-6 6" />
+                </svg>
               </button>
-            {:else if activeTab === 'symbol'}
-              <p>No notes for {activeSymbol} yet</p>
-              <button class="empty-action" type="button" onclick={() => createNewNote(true)}>
-                New {activeSymbol} note
-              </button>
-            {:else if activeTab === 'pinned'}
-              <p>No pinned notes</p>
-            {:else}
-              <p>No notes yet</p>
-              <span class="empty-hint">Click New or paste a screenshot (Ctrl+V)</span>
             {/if}
           </div>
-        {:else}
-          {#each groupedNotes as group (group.date)}
-            <div class="date-heading">{group.heading}</div>
 
-            {#each group.items as note (note.id)}
-              <!-- svelte-ignore a11y_interactive_supports_focus -->
-              <div
-                class="note-row"
-                role="button"
-                tabindex="0"
-                onclick={() => openNote(note.id)}
-                onkeydown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    openNote(note.id);
-                  }
-                }}
-              >
-                <div class="note-row-top">
-                  <div class="note-row-meta">
-                    <span class="symbol-pill">
-                      <SymbolIcon symbol={note.symbol} size={14} />
-                      <span>{note.symbol}</span>
-                    </span>
-                    <span class="row-time">{formatTime(note.createdAt)}</span>
+          <button class="new-button" type="button" onclick={() => createNewNote(true)}>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3.25v9.5M3.25 8h9.5" />
+            </svg>
+            <span>New</span>
+          </button>
+        </div>
+
+        <div class="tab-pills" role="tablist" aria-label="Notes filter">
+          <button
+            class="pill"
+            class:active={activeTab === 'all'}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'all'}
+            onclick={() => (activeTab = 'all')}
+          >
+            All
+          </button>
+
+          <button
+            class="pill"
+            class:active={activeTab === 'symbol'}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'symbol'}
+            onclick={() => (activeTab = 'symbol')}
+          >
+            <span>{activeSymbol}</span>
+            {#if symbolCount > 0}
+              <span class="pill-count">{symbolCount}</span>
+            {/if}
+          </button>
+
+          <button
+            class="pill"
+            class:active={activeTab === 'pinned'}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'pinned'}
+            onclick={() => (activeTab = 'pinned')}
+          >
+            Pinned
+          </button>
+        </div>
+
+        <div class="notes-list">
+          {#if !loaded}
+            <div class="empty-state">Loading notes…</div>
+          {:else if groupedNotes.length === 0}
+            <div class="empty-state">
+              {#if searchQuery.trim()}
+                <p>No notes match “{searchQuery.trim()}”</p>
+                <button class="empty-action" type="button" onclick={() => (searchQuery = '')}>
+                  Clear search
+                </button>
+              {:else if activeTab === 'symbol'}
+                <p>No notes for {activeSymbol} yet</p>
+                <button class="empty-action" type="button" onclick={() => createNewNote(true)}>
+                  New {activeSymbol} note
+                </button>
+              {:else if activeTab === 'pinned'}
+                <p>No pinned notes</p>
+              {:else}
+                <p>No notes yet</p>
+                <span class="empty-hint">Click New or paste a screenshot (Ctrl+V)</span>
+              {/if}
+            </div>
+          {:else}
+            {#each groupedNotes as group (group.date)}
+              <div class="date-heading">{group.heading}</div>
+
+              {#each group.items as note (note.id)}
+                <!-- svelte-ignore a11y_interactive_supports_focus -->
+                <div
+                  class="note-row"
+                  class:selected={fullscreen && activeNoteId === note.id}
+                  role="button"
+                  tabindex="0"
+                  onclick={() => openNote(note.id)}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openNote(note.id);
+                    }
+                  }}
+                >
+                  <div class="note-row-top">
+                    <div class="note-row-meta">
+                      <span class="symbol-pill">
+                        <SymbolIcon symbol={note.symbol} size={14} />
+                        <span>{note.symbol}</span>
+                      </span>
+                      <span class="row-time">{formatTime(note.createdAt)}</span>
+                    </div>
+
+                    <div class="row-actions">
+                      <button
+                        class="row-icon-btn"
+                        class:is-starred={Boolean(playbookNoteIds[note.id])}
+                        type="button"
+                        aria-label={playbookNoteIds[note.id] ? 'Saved in Journal' : 'Save to Journal'}
+                        title={playbookNoteIds[note.id] ? 'Saved in Journal (click to update)' : 'Save to Journal'}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          void handleSaveNoteToPlaybook(note);
+                        }}
+                      >
+                        <svg viewBox="0 0 20 20" aria-hidden="true">
+                          <path d="m10 3.25 2.05 4.2 4.6.65-3.32 3.25.78 4.6L10 13.75 5.89 15.95l.78-4.6L3.35 8.1l4.6-.65L10 3.25Z" />
+                        </svg>
+                      </button>
+
+                      <button
+                        class="row-icon-btn"
+                        class:is-pinned={note.pinned}
+                        type="button"
+                        aria-label={note.pinned ? 'Unpin note' : 'Pin note'}
+                        title={note.pinned ? 'Unpin' : 'Pin'}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          togglePin(note.id);
+                        }}
+                      >
+                        <svg viewBox="0 0 20 20" aria-hidden="true">
+                          <path d="M12.5 3.75 16.25 7.5l-1.5 1.5-1.15-.35-2.6 2.6.6 2.65-1.25 1.25-2.75-2.75L4 16l3.6-3.6-2.75-2.75 1.25-1.25 2.65.6 2.6-2.6-.35-1.15 1.5-1.5Z" />
+                        </svg>
+                      </button>
+
+                      <button
+                        class="row-icon-btn"
+                        type="button"
+                        aria-label="Delete note"
+                        title="Delete (Ctrl+Z undo for 3m · Shift+Click to delete permanently)"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          softDeleteNote(note.id, e.shiftKey);
+                        }}
+                      >
+                        <svg viewBox="0 0 20 20" aria-hidden="true">
+                          <ellipse cx="10" cy="5.25" rx="4.75" ry="1.75" />
+                          <path d="M5.25 5.25l.9 9.4a2.35 2.35 0 0 0 2.35 2.1h3a2.35 2.35 0 0 0 2.35-2.1l.9-9.4" />
+                          <path d="m8.6 10.35 2.8 2.8m0-2.8-2.8 2.8" />
+                        </svg>
+                      </button>
+                    </div>
                   </div>
 
-                  <div class="row-actions">
-                    <button
-                      class="row-icon-btn"
-                      class:is-starred={Boolean(playbookNoteIds[note.id])}
-                      type="button"
-                      aria-label={playbookNoteIds[note.id] ? 'Saved in Playbook' : 'Save to Playbook'}
-                      title={playbookNoteIds[note.id] ? 'Saved in Playbook (click to update)' : 'Save to Playbook'}
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        void handleSaveNoteToPlaybook(note);
-                      }}
-                    >
-                      <svg viewBox="0 0 20 20" aria-hidden="true">
-                        <path d="m10 3.25 2.05 4.2 4.6.65-3.32 3.25.78 4.6L10 13.75 5.89 15.95l.78-4.6L3.35 8.1l4.6-.65L10 3.25Z" />
-                      </svg>
-                    </button>
-
-                    <button
-                      class="row-icon-btn"
-                      class:is-pinned={note.pinned}
-                      type="button"
-                      aria-label={note.pinned ? 'Unpin note' : 'Pin note'}
-                      title={note.pinned ? 'Unpin' : 'Pin'}
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        togglePin(note.id);
-                      }}
-                    >
-                      <svg viewBox="0 0 20 20" aria-hidden="true">
-                        <path d="M12.5 3.75 16.25 7.5l-1.5 1.5-1.15-.35-2.6 2.6.6 2.65-1.25 1.25-2.75-2.75L4 16l3.6-3.6-2.75-2.75 1.25-1.25 2.65.6 2.6-2.6-.35-1.15 1.5-1.5Z" />
-                      </svg>
-                    </button>
-
-                    <button
-                      class="row-icon-btn"
-                      type="button"
-                      aria-label="Delete note"
-                      title="Delete (Ctrl+Z undo for 3m · Shift+Click to delete permanently)"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        softDeleteNote(note.id, e.shiftKey);
-                      }}
-                    >
-                      <svg viewBox="0 0 20 20" aria-hidden="true">
-                        <ellipse cx="10" cy="5.25" rx="4.75" ry="1.75" />
-                        <path d="M5.25 5.25l.9 9.4a2.35 2.35 0 0 0 2.35 2.1h3a2.35 2.35 0 0 0 2.35-2.1l.9-9.4" />
-                        <path d="m8.6 10.35 2.8 2.8m0-2.8-2.8 2.8" />
-                      </svg>
-                    </button>
+                  <div class="note-row-title" class:untitled={!note.title.trim()}>
+                    {note.title.trim() || 'Untitled'}
                   </div>
+
+                  {#if note.body.trim()}
+                    <div class="note-row-excerpt">{cleanNoteExcerpt(note.body)}</div>
+                  {/if}
+
+                  {#if note.attachments.length > 0}
+                    <div class="row-cover-wrap">
+                      <img
+                        class="row-cover-img"
+                        src={getImageUrl(note.attachments[0].filename, imagesDir)}
+                        alt=""
+                        loading="lazy"
+                      />
+                      {#if note.attachments.length > 1}
+                        <span class="row-cover-count">+{note.attachments.length - 1}</span>
+                      {/if}
+                    </div>
+                  {/if}
                 </div>
+              {/each}
+            {/each}
+          {/if}
+        </div>
+      </div>
 
-                <div class="note-row-title" class:untitled={!note.title.trim()}>
-                  {note.title.trim() || 'Untitled'}
-                </div>
-
-                {#if note.body.trim()}
-                  <div class="note-row-excerpt">{cleanNoteExcerpt(note.body)}</div>
-                {/if}
-
-                {#if note.attachments.length > 0}
-                  <div class="row-cover-wrap">
-                    <img
-                      class="row-cover-img"
-                      src={getImageUrl(note.attachments[0].filename, imagesDir)}
-                      alt=""
-                      loading="lazy"
-                    />
-                    {#if note.attachments.length > 1}
-                      <span class="row-cover-count">+{note.attachments.length - 1}</span>
-                    {/if}
-                  </div>
+      <!-- Editor Pane -->
+      <div class="notes-editor-pane" class:pane-hidden={!fullscreen && !activeNote}>
+        {#if activeNote}
+          <div class="editor-bar">
+            {#if !fullscreen}
+              <button class="back-button" type="button" onclick={backToList}>
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M12.25 5.25 7.5 10l4.75 4.75" />
+                </svg>
+                <span>Notes</span>
+              </button>
+            {:else}
+              <div class="wide-bar-meta">
+                <span class="meta-date">
+                  {formatShortDate(activeNote.date)} · {formatTime(activeNote.createdAt)}
+                </span>
+                {#if editingSymbol}
+                  <input
+                    bind:this={symbolInputEl}
+                    class="symbol-input"
+                    type="text"
+                    maxlength={16}
+                    bind:value={symbolDraft}
+                    onblur={commitSymbolEdit}
+                    onkeydown={(e) => {
+                      if (e.key === 'Enter') commitSymbolEdit();
+                      if (e.key === 'Escape') editingSymbol = false;
+                    }}
+                  />
+                {:else}
+                  <button
+                    class="symbol-chip"
+                    type="button"
+                    title="Click to edit symbol"
+                    onclick={startSymbolEdit}
+                  >
+                    <SymbolIcon symbol={activeNote.symbol} size={14} />
+                    <span>{activeNote.symbol}</span>
+                  </button>
                 {/if}
               </div>
-            {/each}
-          {/each}
+            {/if}
+
+            <div class="editor-actions">
+              <span class="save-status">
+                {playbookSavedId === activeNote.id ? 'In Journal' : saving ? 'Saving…' : 'Saved'}
+              </span>
+
+              <button
+                class="icon-action"
+                class:starred={Boolean(playbookNoteIds[activeNote.id])}
+                type="button"
+                aria-label={playbookNoteIds[activeNote.id] ? 'Update in Journal' : 'Save to Journal'}
+                title={playbookNoteIds[activeNote.id] ? 'Saved in Journal (click to sync)' : 'Save to Journal'}
+                onclick={() => void handleSaveNoteToPlaybook(activeNote)}
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="m10 3.25 2.05 4.2 4.6.65-3.32 3.25.78 4.6L10 13.75 5.89 15.95l.78-4.6L3.35 8.1l4.6-.65L10 3.25Z" />
+                </svg>
+              </button>
+
+              <button
+                class="icon-action"
+                class:pinned={activeNote.pinned}
+                type="button"
+                aria-label={activeNote.pinned ? 'Unpin note' : 'Pin note'}
+                title={activeNote.pinned ? 'Unpin' : 'Pin'}
+                aria-pressed={activeNote.pinned}
+                onclick={() => togglePin(activeNote.id)}
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M12.5 3.75 16.25 7.5l-1.5 1.5-1.15-.35-2.6 2.6.6 2.65-1.25 1.25-2.75-2.75L4 16l3.6-3.6-2.75-2.75 1.25-1.25 2.65.6 2.6-2.6-.35-1.15 1.5-1.5Z" />
+                </svg>
+              </button>
+
+              <button
+                class="icon-action"
+                type="button"
+                aria-label="Attach screenshot"
+                title="Attach image"
+                onclick={() => fileInputEl?.click()}
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <rect x="3" y="4" width="14" height="12" rx="2.5" />
+                  <circle cx="7.5" cy="8.25" r="1.25" />
+                  <path d="m4.5 14 3.5-3.5 2.5 2.5 2-2 3 3" />
+                </svg>
+              </button>
+
+              <button
+                class="icon-action danger"
+                type="button"
+                aria-label="Delete note"
+                title="Delete (Ctrl+Z undo for 3m · Shift+Click to delete permanently)"
+                onclick={(e) => softDeleteNote(activeNote.id, e.shiftKey)}
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <ellipse cx="10" cy="5.25" rx="4.75" ry="1.75" />
+                  <path d="M5.25 5.25l.9 9.4a2.35 2.35 0 0 0 2.35 2.1h3a2.35 2.35 0 0 0 2.35-2.1l.9-9.4" />
+                  <path d="m8.6 10.35 2.8 2.8m0-2.8-2.8 2.8" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="editor-scroll">
+            <div class="editor-content-inner">
+              {#if !fullscreen}
+                <div class="editor-meta">
+                  <span class="meta-date">
+                    {formatShortDate(activeNote.date)} · {formatTime(activeNote.createdAt)}
+                  </span>
+
+                  {#if editingSymbol}
+                    <input
+                      bind:this={symbolInputEl}
+                      class="symbol-input"
+                      type="text"
+                      maxlength={16}
+                      bind:value={symbolDraft}
+                      onblur={commitSymbolEdit}
+                      onkeydown={(e) => {
+                        if (e.key === 'Enter') commitSymbolEdit();
+                        if (e.key === 'Escape') editingSymbol = false;
+                      }}
+                    />
+                  {:else}
+                    <button
+                      class="symbol-chip"
+                      type="button"
+                      title="Click to edit symbol"
+                      onclick={startSymbolEdit}
+                    >
+                      <SymbolIcon symbol={activeNote.symbol} size={14} />
+                      <span>{activeNote.symbol}</span>
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+
+              <input
+                bind:this={titleInputEl}
+                class="editor-title"
+                type="text"
+                placeholder="Note title"
+                value={activeNote.title}
+                oninput={(e) => {
+                  activeNote.title = (e.currentTarget as HTMLInputElement).value;
+                  touchNote(activeNote);
+                }}
+              />
+
+              <textarea
+                bind:this={bodyEl}
+                class="editor-body"
+                placeholder="Write your findings, or press Ctrl+V to paste a screenshot…"
+                value={activeNote.body}
+                oninput={(e) => {
+                  activeNote.body = (e.currentTarget as HTMLTextAreaElement).value;
+                  resizeTextarea();
+                  touchNote(activeNote);
+                }}
+              ></textarea>
+
+              {#if activeNote.attachments.length > 0}
+                <div
+                  class="attachments-grid"
+                  class:single={activeNote.attachments.length === 1}
+                >
+                  {#each activeNote.attachments as att, idx (att.id)}
+                    <div class="attachment-card">
+                      <button
+                        class="attachment-preview"
+                        type="button"
+                        aria-label="Open screenshot {idx + 1}"
+                        onclick={() => (lightboxState = { index: idx })}
+                      >
+                        <img src={getImageUrl(att.filename, imagesDir)} alt="Chart screenshot" />
+                      </button>
+                      <button
+                        class="attachment-remove"
+                        type="button"
+                        aria-label="Remove screenshot"
+                        title="Remove"
+                        onclick={() => void removeAttachment(activeNote, att)}
+                      >
+                        <svg viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="m3 3 6 6m0-6-6 6" />
+                        </svg>
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+
+              <button
+                class="attach-dropzone"
+                type="button"
+                onclick={() => fileInputEl?.click()}
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M10 4.5v11M4.5 10h11" />
+                </svg>
+                <span>Paste screenshot (Ctrl+V) or drop image</span>
+              </button>
+            </div>
+          </div>
+        {:else if fullscreen}
+          <div class="wide-empty-editor">
+            <p class="wide-empty-title">Select a note or start a new one</p>
+            <span class="empty-hint">Click a note on the left, press New, or paste a chart screenshot (Ctrl+V)</span>
+            <button class="empty-action" type="button" onclick={() => createNewNote(true)}>
+              New {activeSymbol} note
+            </button>
+          </div>
         {/if}
       </div>
-    {/if}
+    </div>
 
     <input
       bind:this={fileInputEl}
@@ -1136,6 +1204,152 @@
     --np-toast-bg: #1e222d;
     --np-toast-fg: #ffffff;
     --np-toast-border: transparent;
+  }
+
+  .notes-workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .notes-panel.fullscreen .notes-workspace {
+    flex-direction: row;
+  }
+
+  .notes-list-pane,
+  .notes-editor-pane {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .pane-hidden {
+    display: none;
+  }
+
+  .notes-panel.fullscreen .notes-list-pane {
+    flex: 0 0 340px;
+    width: 340px;
+    border-right: 1px solid var(--np-border);
+    padding-top: 12px;
+  }
+
+  .notes-panel.fullscreen .notes-editor-pane {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .wide-bar-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding-left: 6px;
+  }
+
+  .editor-content-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+  }
+
+  .notes-panel.fullscreen .editor-scroll {
+    padding: 24px 36px 44px;
+    scrollbar-width: thin;
+  }
+
+  .notes-panel.fullscreen .editor-scroll::-webkit-scrollbar {
+    display: block;
+  }
+
+  .notes-panel.fullscreen .editor-content-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    gap: 14px;
+  }
+
+  .notes-panel.fullscreen .editor-bar {
+    height: 44px;
+    flex: 0 0 44px;
+    padding: 0 20px 0 18px;
+  }
+
+  .notes-panel.fullscreen .editor-title {
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+  }
+
+  .notes-panel.fullscreen .editor-body {
+    font-size: 14.5px;
+    line-height: 1.68;
+    min-height: 180px;
+  }
+
+  .notes-panel.fullscreen .attachments-grid {
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 16px;
+    margin-top: 10px;
+  }
+
+  .notes-panel.fullscreen .attachments-grid.single {
+    grid-template-columns: minmax(0, 760px);
+  }
+
+  .notes-panel.fullscreen .attachment-preview img {
+    aspect-ratio: 16 / 10;
+    max-height: 360px;
+  }
+
+  .notes-panel.fullscreen .attachments-grid.single .attachment-preview img {
+    aspect-ratio: auto;
+    max-height: 520px;
+    object-fit: contain;
+    background: var(--dark-bg-media);
+  }
+
+  .notes-panel.fullscreen.light .attachments-grid.single .attachment-preview img {
+    background: #f4f5f8;
+  }
+
+  .notes-panel.fullscreen .row-cover-img {
+    max-height: 112px;
+  }
+
+  .note-row.selected {
+    background: var(--dark-bg-surface-alt);
+    box-shadow: inset 3px 0 0 var(--np-heading-accent);
+  }
+
+  .notes-panel.light .note-row.selected {
+    background: #f2f4f8;
+    box-shadow: inset 3px 0 0 #131722;
+  }
+
+  .wide-empty-editor {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 32px;
+    text-align: center;
+    color: var(--np-secondary);
+  }
+
+  .wide-empty-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--np-text);
   }
 
   /* Toolbar */

@@ -1,3 +1,7 @@
+<script module lang="ts">
+  export type ExpandableRailId = 'note' | 'screener' | 'journal';
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { AgentHostCallbacks, ChartDeskPatch } from './ai/actionBus';
@@ -15,7 +19,7 @@
   import CalendarPanel from './panels/CalendarPanel.svelte';
   import CreateAlertModal from './panels/CreateAlertModal.svelte';
   import DislocationPanel from './panels/DislocationPanel.svelte';
-  import FavoritesPanel from './panels/FavoritesPanel.svelte';
+  import JournalPanel from './panels/JournalPanel.svelte';
   import LayoutPopover from './panels/LayoutPopover.svelte';
   import NewsFlowPanel from './panels/NewsFlowPanel.svelte';
   import NotesPanel from './panels/NotesPanel.svelte';
@@ -58,9 +62,9 @@
       view: InsightsViewId
     ) => void;
     onSelectInsightsSymbol: (symbol: string, shortName: string, description: string) => void;
-    screenerFullscreen?: boolean;
-    onToggleScreenerFullscreen?: () => void;
-    onCloseScreenerFullscreen?: () => void;
+    expandedPanel?: ExpandableRailId | null;
+    onToggleExpandPanel?: (id: ExpandableRailId) => void;
+    onCollapseExpandedPanel?: () => void;
     rangeAnalysisActive?: boolean;
     onToggleRangeAnalysis?: () => void;
     pendingRangeAnalysis?: PendingRangeAnalysisRequest | null;
@@ -89,9 +93,9 @@
     insightsOpen = false,
     onOpenSymbolInsights,
     onSelectInsightsSymbol,
-    screenerFullscreen = false,
-    onToggleScreenerFullscreen,
-    onCloseScreenerFullscreen,
+    expandedPanel = null,
+    onToggleExpandPanel,
+    onCollapseExpandedPanel,
     rangeAnalysisActive = false,
     onToggleRangeAnalysis,
     pendingRangeAnalysis = null,
@@ -108,7 +112,7 @@
     | 'ai'
     | 'alerts'
     | 'screener'
-    | 'favorites'
+    | 'journal'
     | 'news'
     | 'dislocation';
 
@@ -120,7 +124,7 @@
     'ai',
     'alerts',
     'screener',
-    'favorites',
+    'journal',
     'news',
     'dislocation'
   ];
@@ -130,6 +134,7 @@
     if (typeof raw !== 'string') return null;
     if (raw === 'routines') return 'screener';
     if (raw === 'cloud') return 'dislocation';
+    if (raw === 'favorites') return 'journal';
     return VALID_RAIL_IDS.includes(raw as RailId) ? (raw as RailId) : null;
   }
 
@@ -169,7 +174,7 @@
           applyChartDesk: onApplyAgentChartDesk,
           openRailPanel: (panel) => {
             layoutAnchor = null;
-            if (panel !== 'screener') onCloseScreenerFullscreen?.();
+            if (expandedPanel && expandedPanel !== panel) onCollapseExpandedPanel?.();
             active = panel;
             persistRail(panel);
           }
@@ -181,7 +186,7 @@
   $effect(() => {
     if (pendingRangeAnalysis) {
       layoutAnchor = null;
-      onCloseScreenerFullscreen?.();
+      onCollapseExpandedPanel?.();
       if (active !== 'ai') {
         active = 'ai';
         persistRail('ai');
@@ -310,14 +315,14 @@
 
   function select(id: RailId) {
     layoutAnchor = null;
-    if (id !== 'screener') onCloseScreenerFullscreen?.();
+    if (expandedPanel && expandedPanel !== id) onCollapseExpandedPanel?.();
     active = active === id ? null : id;
-    if (active === null) onCloseScreenerFullscreen?.();
+    if (active === null) onCollapseExpandedPanel?.();
     persistRail(active);
   }
 
   function closePanel() {
-    onCloseScreenerFullscreen?.();
+    onCollapseExpandedPanel?.();
     active = null;
     persistRail(null);
   }
@@ -369,7 +374,14 @@
     onClose={closePanel}
   />
 {:else if active === 'note'}
-  <NotesPanel {theme} {activeSymbol} {activeFullSymbol} onClose={closePanel} />
+  <NotesPanel
+    {theme}
+    {activeSymbol}
+    {activeFullSymbol}
+    fullscreen={expandedPanel === 'note'}
+    onToggleFullscreen={() => onToggleExpandPanel?.('note')}
+    onClose={closePanel}
+  />
 {:else if active === 'ai'}
   <AiPanel
     {theme}
@@ -398,22 +410,33 @@
     onOpenWatchlistInScreener={openWatchlistInScreener}
     onClose={closePanel}
   />
-{:else if active === 'screener' && !screenerFullscreen}
+{:else if active === 'screener'}
   <ScreenerPanel
     {theme}
-    fullscreen={false}
+    fullscreen={expandedPanel === 'screener'}
     initialWatchlistGroupId={screenerInitialWlGroupId}
-    onToggleFullscreen={() => onToggleScreenerFullscreen?.()}
-    {onSelectSymbol}
-    {onOpenSymbolInsights}
+    onToggleFullscreen={() => onToggleExpandPanel?.('screener')}
+    onSelectSymbol={(sym, short) => {
+      onCollapseExpandedPanel?.();
+      onSelectSymbol(sym, short);
+    }}
+    onOpenSymbolInsights={(sym, short, desc, v) => {
+      onCollapseExpandedPanel?.();
+      onOpenSymbolInsights(sym, short, desc, v);
+    }}
     onClose={closePanel}
   />
-{:else if active === 'favorites'}
-  <FavoritesPanel
+{:else if active === 'journal'}
+  <JournalPanel
     {theme}
     {activeSymbol}
     {activeFullSymbol}
-    {onSelectSymbol}
+    fullscreen={expandedPanel === 'journal'}
+    onToggleFullscreen={() => onToggleExpandPanel?.('journal')}
+    onSelectSymbol={(sym, short) => {
+      onCollapseExpandedPanel?.();
+      onSelectSymbol(sym, short);
+    }}
     onClose={closePanel}
   />
 {:else if active === 'news'}
@@ -605,17 +628,21 @@
 
   <button
     class="rail-button"
-    class:active={active === 'favorites'}
+    class:active={active === 'journal'}
     type="button"
-    aria-label="Favorites"
-    title="Favorites"
-    aria-pressed={active === 'favorites'}
-    onclick={() => select('favorites')}
+    aria-label="Journal"
+    title="Journal"
+    aria-pressed={active === 'journal'}
+    onclick={() => select('journal')}
   >
     <svg viewBox="0 0 20 20" aria-hidden="true">
-      <path d="M7.75 15.25s-5-3.1-5-6.6a3 3 0 0 1 5-2.2 3 3 0 0 1 5 2.2c0 3.5-5 6.6-5 6.6Z" />
-      <path d="M15.85 7.5h.01" />
-      <path d="M15.85 11.15 17.1 12.4l-1.25 1.25-1.25-1.25Z" />
+      <rect x="3" y="2.75" width="14" height="14.5" rx="3.25" />
+      <path
+        d="M3 6a3.25 3.25 0 0 1 3.25-3.25h.75v14.5h-.75A3.25 3.25 0 0 1 3 14Z"
+        style="fill: currentColor; stroke: none;"
+      />
+      <path d="M9.75 12.25 14 8" />
+      <path d="M10.5 8H14v3.5" />
     </svg>
   </button>
 

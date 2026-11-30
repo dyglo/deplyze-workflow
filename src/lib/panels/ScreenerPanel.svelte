@@ -506,7 +506,6 @@
         onChangeScope={(next) => (scope = next)}
         {onSelectSymbol}
         onSwitchToTable={() => (viewMode = 'table')}
-        {onToggleFullscreen}
       />
     {:else}
       <!-- Sub-header: Universe Title + Reset Filters -->
@@ -689,6 +688,30 @@
         </div>
 
         <div class="tb-right">
+          {#if fullscreen}
+            <div class="wide-search-box">
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="m10.5 10.5 3 3" />
+              </svg>
+              <input
+                type="text"
+                placeholder="Search symbol or class…"
+                bind:value={searchQuery}
+              />
+              {#if searchQuery}
+                <button
+                  class="ws-clear"
+                  type="button"
+                  aria-label="Clear search"
+                  onclick={() => (searchQuery = '')}
+                >
+                  ×
+                </button>
+              {/if}
+            </div>
+          {/if}
+
           <button
             class="tb-icon-sq"
             type="button"
@@ -699,18 +722,6 @@
             <svg class:spin={loading} viewBox="0 0 16 16" aria-hidden="true">
               <path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.5" />
               <path d="M13.2 3v2.8h-2.8" />
-            </svg>
-          </button>
-
-          <button
-            class="tb-icon-sq"
-            type="button"
-            title={fullscreen ? 'Dock to right side' : 'Expand fullscreen'}
-            aria-label={fullscreen ? 'Dock to right side' : 'Expand fullscreen'}
-            onclick={onToggleFullscreen}
-          >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3" />
             </svg>
           </button>
         </div>
@@ -824,12 +835,46 @@
                       Chg %
                     </button>
                   </th>
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('change1h')}>
+                        {#if sortCol === 'change1h'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        1H %
+                      </button>
+                    </th>
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('change4h')}>
+                        {#if sortCol === 'change4h'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        4H %
+                      </button>
+                    </th>
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('perfW')}>
+                        {#if sortCol === 'perfW'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        1W %
+                      </button>
+                    </th>
+                  {/if}
                   <th>
                     <button class="th-sort" type="button" onclick={() => toggleSort('recommendAll')}>
                       Tech Rating
                       {#if sortCol === 'recommendAll'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
                     </button>
                   </th>
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('rsi14')}>
+                        {#if sortCol === 'rsi14'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        RSI 14
+                      </button>
+                    </th>
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('adx14')}>
+                        {#if sortCol === 'adx14'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        ADX 14
+                      </button>
+                    </th>
+                  {/if}
                   <th class="num">
                     <button class="th-sort num" type="button" onclick={() => toggleSort('volatilityD')}>
                       {#if sortCol === 'volatilityD'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
@@ -842,6 +887,15 @@
                       Day Pos
                     </button>
                   </th>
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('relVolume')}>
+                        {#if sortCol === 'relVolume'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        RVOL
+                      </button>
+                    </th>
+                    <th>Crowd</th>
+                  {/if}
                   <th>Macro</th>
                 {:else if columnPreset === 'performance'}
                   <th class="num">
@@ -874,13 +928,44 @@
                       1M %
                     </button>
                   </th>
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('perf3M')}>
+                        {#if sortCol === 'perf3M'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        3M %
+                      </button>
+                    </th>
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('perf6M')}>
+                        {#if sortCol === 'perf6M'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        6M %
+                      </button>
+                    </th>
+                  {/if}
                   <th class="num">
                     <button class="th-sort num" type="button" onclick={() => toggleSort('perfYTD')}>
                       {#if sortCol === 'perfYTD'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
                       YTD %
                     </button>
                   </th>
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('perf1Y')}>
+                        {#if sortCol === 'perf1Y'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        1Y %
+                      </button>
+                    </th>
+                    <th>Tech Rating</th>
+                  {/if}
                 {:else if columnPreset === 'technicals'}
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('changePercent')}>
+                        {#if sortCol === 'changePercent'}<span class="sort-arr">{sortDir === 'desc' ? '↓' : '↑'}</span>{/if}
+                        Chg %
+                      </button>
+                    </th>
+                  {/if}
                   <th>
                     <button class="th-sort" type="button" onclick={() => toggleSort('recommendAll')}>
                       Summary
@@ -909,6 +994,15 @@
                       ADX 14
                     </button>
                   </th>
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('atr14')}>
+                        ATR 14
+                      </button>
+                    </th>
+                    <th>Crowd</th>
+                    <th>Macro</th>
+                  {/if}
                 {:else}
                   <th class="num">
                     <button class="th-sort num" type="button" onclick={() => toggleSort('changePercent')}>
@@ -928,6 +1022,16 @@
                   <th class="num">High</th>
                   <th class="num">Low</th>
                   <th class="num">Range %</th>
+                  {#if fullscreen}
+                    <th class="num">
+                      <button class="th-sort num" type="button" onclick={() => toggleSort('relVolume')}>
+                        RVOL
+                      </button>
+                    </th>
+                    <th class="num">Spread % ATR</th>
+                    <th>Tech Rating</th>
+                    <th>Macro</th>
+                  {/if}
                 {/if}
                 <th class="act-th"></th>
               </tr>
@@ -943,6 +1047,10 @@
                     <div class="sym-row">
                       <SymbolIcon symbol={row.shortName} size={22} />
                       <span class="ticker-pill">{row.shortName}</span>
+                      {#if fullscreen}
+                        <span class="sym-desc" title={row.description}>{row.description}</span>
+                        <span class="cat-badge">{row.category}</span>
+                      {/if}
                     </div>
                   </td>
 
@@ -954,12 +1062,27 @@
                     <td class="num" class:pos={row.changePercent > 0} class:neg={row.changePercent < 0}>
                       {formatPct(row.changePercent)}
                     </td>
+                    {#if fullscreen}
+                      <td class="num" class:pos={(row.change1h ?? 0) > 0} class:neg={(row.change1h ?? 0) < 0}>{formatPct(row.change1h)}</td>
+                      <td class="num" class:pos={(row.change4h ?? 0) > 0} class:neg={(row.change4h ?? 0) < 0}>{formatPct(row.change4h)}</td>
+                      <td class="num" class:pos={(row.perfW ?? 0) > 0} class:neg={(row.perfW ?? 0) < 0}>{formatPct(row.perfW)}</td>
+                    {/if}
                     <td title={buildTechTooltip(row)}>
                       <span class="rating-txt {ratingTone(row.rating)}">
                         {#if row.rating === 'Strong buy'}▲▲{:else if row.rating === 'Buy'}▲{:else if row.rating === 'Strong sell'}▼▼{:else if row.rating === 'Sell'}▼{:else}—{/if}
                         {row.rating}
                       </span>
                     </td>
+                    {#if fullscreen}
+                      <td
+                        class="num"
+                        class:neg={row.rsi14 !== null && row.rsi14 >= 70}
+                        class:pos={row.rsi14 !== null && row.rsi14 <= 30}
+                      >
+                        {formatNum(row.rsi14, 1)}
+                      </td>
+                      <td class="num muted">{formatNum(row.adx14, 1)}</td>
+                    {/if}
                     <td class="num muted" title={buildVolTooltip(row)}>
                       {row.volatilityD !== null ? `${row.volatilityD.toFixed(2)}%` : '—'}
                     </td>
@@ -975,6 +1098,22 @@
                         <span class="muted">—</span>
                       {/if}
                     </td>
+                    {#if fullscreen}
+                      <td class="num muted">{row.relVolume !== null ? `${row.relVolume.toFixed(2)}x` : '—'}</td>
+                      <td>
+                        {#if typeof row.crowdLongPct === 'number' && Number.isFinite(row.crowdLongPct)}
+                          <span
+                            class="crowd-tag"
+                            class:crowded-long={row.crowdSkew === 'crowded_long'}
+                            class:crowded-short={row.crowdSkew === 'crowded_short'}
+                          >
+                            {row.crowdLongPct.toFixed(0)}% L
+                          </span>
+                        {:else}
+                          <span class="muted">—</span>
+                        {/if}
+                      </td>
+                    {/if}
                     <td>
                       <span class="macro-tag {row.macroBias}" title={row.macroReason}>
                         {row.macroBias === 'tailwind' ? 'Tailwind' : row.macroBias === 'headwind' ? 'Headwind' : 'Neutral'}
@@ -986,8 +1125,23 @@
                     <td class="num" class:pos={row.changePercent > 0} class:neg={row.changePercent < 0}>{formatPct(row.changePercent)}</td>
                     <td class="num" class:pos={(row.perfW ?? 0) > 0} class:neg={(row.perfW ?? 0) < 0}>{formatPct(row.perfW)}</td>
                     <td class="num" class:pos={(row.perf1M ?? 0) > 0} class:neg={(row.perf1M ?? 0) < 0}>{formatPct(row.perf1M)}</td>
+                    {#if fullscreen}
+                      <td class="num" class:pos={(row.perf3M ?? 0) > 0} class:neg={(row.perf3M ?? 0) < 0}>{formatPct(row.perf3M)}</td>
+                      <td class="num" class:pos={(row.perf6M ?? 0) > 0} class:neg={(row.perf6M ?? 0) < 0}>{formatPct(row.perf6M)}</td>
+                    {/if}
                     <td class="num" class:pos={(row.perfYTD ?? 0) > 0} class:neg={(row.perfYTD ?? 0) < 0}>{formatPct(row.perfYTD)}</td>
+                    {#if fullscreen}
+                      <td class="num" class:pos={(row.perf1Y ?? 0) > 0} class:neg={(row.perf1Y ?? 0) < 0}>{formatPct(row.perf1Y)}</td>
+                      <td title={buildTechTooltip(row)}>
+                        <span class="rating-txt {ratingTone(row.rating)}">{row.rating}</span>
+                      </td>
+                    {/if}
                   {:else if columnPreset === 'technicals'}
+                    {#if fullscreen}
+                      <td class="num" class:pos={row.changePercent > 0} class:neg={row.changePercent < 0}>
+                        {formatPct(row.changePercent)}
+                      </td>
+                    {/if}
                     <td><span class="rating-txt {ratingTone(row.rating)}">{row.rating}</span></td>
                     <td><span class="rating-txt {ratingTone(row.maRating)}">{row.maRating}</span></td>
                     <td><span class="rating-txt {ratingTone(row.oscRating)}">{row.oscRating}</span></td>
@@ -999,6 +1153,27 @@
                       {formatNum(row.rsi14, 1)}
                     </td>
                     <td class="num muted">{formatNum(row.adx14, 1)}</td>
+                    {#if fullscreen}
+                      <td class="num muted">{row.atr14 !== null ? formatQuotePrice(row.atr14, row.shortName) : '—'}</td>
+                      <td>
+                        {#if typeof row.crowdLongPct === 'number' && Number.isFinite(row.crowdLongPct)}
+                          <span
+                            class="crowd-tag"
+                            class:crowded-long={row.crowdSkew === 'crowded_long'}
+                            class:crowded-short={row.crowdSkew === 'crowded_short'}
+                          >
+                            {row.crowdLongPct.toFixed(0)}% L
+                          </span>
+                        {:else}
+                          <span class="muted">—</span>
+                        {/if}
+                      </td>
+                      <td>
+                        <span class="macro-tag {row.macroBias}" title={row.macroReason}>
+                          {row.macroBias === 'tailwind' ? 'Tailwind' : row.macroBias === 'headwind' ? 'Headwind' : 'Neutral'}
+                        </span>
+                      </td>
+                    {/if}
                   {:else}
                     <td class="num" class:pos={row.changePercent > 0} class:neg={row.changePercent < 0}>
                       {formatPct(row.changePercent)}
@@ -1008,6 +1183,20 @@
                     <td class="num muted">{row.high !== null ? formatQuotePrice(row.high, row.shortName) : '—'}</td>
                     <td class="num muted">{row.low !== null ? formatQuotePrice(row.low, row.shortName) : '—'}</td>
                     <td class="num">{row.rangePosPct !== null ? `${row.rangePosPct}%` : '—'}</td>
+                    {#if fullscreen}
+                      <td class="num muted">{row.relVolume !== null ? `${row.relVolume.toFixed(2)}x` : '—'}</td>
+                      <td class="num" class:neg={Boolean(row.wideSpread)}>
+                        {typeof row.spreadAtrPct === 'number' && Number.isFinite(row.spreadAtrPct)
+                          ? `${row.spreadAtrPct.toFixed(2)}%`
+                          : '—'}
+                      </td>
+                      <td><span class="rating-txt {ratingTone(row.rating)}">{row.rating}</span></td>
+                      <td>
+                        <span class="macro-tag {row.macroBias}" title={row.macroReason}>
+                          {row.macroBias === 'tailwind' ? 'Tailwind' : row.macroBias === 'headwind' ? 'Headwind' : 'Neutral'}
+                        </span>
+                      </td>
+                    {/if}
                   {/if}
 
                   <td class="act-td">
@@ -1071,11 +1260,107 @@
 
   .screener-shell.fullscreen {
     position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 52px;
+    width: auto;
+    flex-basis: auto;
     z-index: 45;
     border-left: 0;
+  }
+
+  .wide-search-box {
+    height: 28px;
+    width: 220px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--dark-border);
+    background: var(--dark-bg-input);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .screener-shell.light .wide-search-box {
+    border-color: #dce0e8;
+    background: #f5f7fa;
+  }
+
+  .wide-search-box svg {
+    width: 13px;
+    height: 13px;
+    fill: none;
+    stroke: var(--dark-text-secondary);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    flex: 0 0 13px;
+  }
+
+  .wide-search-box input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+
+  .ws-clear {
+    border: 0;
+    background: transparent;
+    color: var(--dark-text-secondary);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+  }
+
+  .sym-desc {
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11.5px;
+    color: var(--dark-text-secondary);
+  }
+
+  .screener-shell.light .sym-desc {
+    color: #6a7282;
+  }
+
+  .cat-badge {
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--dark-text-secondary);
+    background: var(--dark-bg-surface);
+    border: 1px solid var(--dark-border-subtle);
+    white-space: nowrap;
+  }
+
+  .screener-shell.light .cat-badge {
+    color: #5d6473;
+    background: #f3f5f9;
+    border-color: #e4e7ee;
+  }
+
+  .crowd-tag {
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--dark-text-soft);
+  }
+
+  .crowd-tag.crowded-long {
+    color: #f23645;
+  }
+
+  .crowd-tag.crowded-short {
+    color: #089981;
   }
 
   .resize-handle {

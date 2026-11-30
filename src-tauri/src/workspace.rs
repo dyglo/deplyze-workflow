@@ -98,7 +98,7 @@ const APP_AUMID: &str = "com.deplyze.workflow";
 const APP_DISPLAY_NAME: &str = "DeplyzeWorkflow";
 
 #[cfg(target_os = "windows")]
-static APP_ICON_PNG: &[u8] = include_bytes!("../icons/128x128.png");
+static APP_ICON_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
 
 #[cfg(target_os = "windows")]
 static AUMID_READY: OnceLock<bool> = OnceLock::new();
@@ -153,8 +153,16 @@ pub fn ensure_windows_aumid(app: &AppHandle) -> bool {
 
         let icon_path = app.path().app_data_dir().ok().and_then(|dir| {
             let _ = fs::create_dir_all(&dir);
-            let p = dir.join("deplyze-toast-icon.png");
-            if !p.exists() {
+            let legacy = dir.join("deplyze-toast-icon.png");
+            if legacy.exists() {
+                let _ = fs::remove_file(&legacy);
+            }
+            let p = dir.join("deplyze-dv-toast-icon.png");
+            let needs_write = match fs::read(&p) {
+                Ok(existing) => existing.as_slice() != APP_ICON_PNG,
+                Err(_) => true,
+            };
+            if needs_write {
                 let _ = fs::write(&p, APP_ICON_PNG);
             }
             if p.exists() {

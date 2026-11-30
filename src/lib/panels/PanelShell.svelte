@@ -7,6 +7,8 @@
     defaultWidth?: number;
     minWidth?: number;
     maxWidth?: number;
+    fullscreen?: boolean;
+    onToggleFullscreen?: () => void;
     onClose: () => void;
     icon?: Snippet;
     children: Snippet;
@@ -18,6 +20,8 @@
     defaultWidth = 420,
     minWidth = 360,
     maxWidth = 640,
+    fullscreen = false,
+    onToggleFullscreen,
     onClose,
     icon,
     children
@@ -97,29 +101,32 @@
   class="panel-shell"
   class:light={theme === 'light'}
   class:dragging
-  style:width="{width}px"
-  style:flex-basis="{width}px"
+  class:fullscreen
+  style:width={fullscreen ? undefined : `${width}px`}
+  style:flex-basis={fullscreen ? undefined : `${width}px`}
   aria-label={title}
 >
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div
-    class="resize-handle"
-    role="separator"
-    aria-orientation="vertical"
-    aria-label="Resize panel"
-    aria-valuemin={minWidth}
-    aria-valuemax={maxWidth}
-    aria-valuenow={width}
-    tabindex="0"
-    onpointerdown={onHandlePointerDown}
-    onpointermove={onHandlePointerMove}
-    onpointerup={onHandlePointerUp}
-    onpointercancel={onHandlePointerUp}
-    onkeydown={onHandleKeyDown}
-  >
-    <span class="resize-pill" aria-hidden="true"></span>
-  </div>
+  {#if !fullscreen}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize panel"
+      aria-valuemin={minWidth}
+      aria-valuemax={maxWidth}
+      aria-valuenow={width}
+      tabindex="0"
+      onpointerdown={onHandlePointerDown}
+      onpointermove={onHandlePointerMove}
+      onpointerup={onHandlePointerUp}
+      onpointercancel={onHandlePointerUp}
+      onkeydown={onHandleKeyDown}
+    >
+      <span class="resize-pill" aria-hidden="true"></span>
+    </div>
+  {/if}
 
   <div class="panel-inner">
     <header class="panel-header">
@@ -133,12 +140,32 @@
       </div>
 
       <div class="panel-actions">
+        {#if onToggleFullscreen}
+          <button
+            class="header-button"
+            type="button"
+            aria-label={fullscreen ? `Restore ${title} to side panel` : `Expand ${title} to full screen`}
+            title={fullscreen ? 'Restore to side panel' : 'Expand to full screen'}
+            onclick={onToggleFullscreen}
+          >
+            {#if fullscreen}
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6 3v3H3M10 3v3h3M6 13v-3H3M10 13v-3h3" />
+              </svg>
+            {:else}
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3" />
+              </svg>
+            {/if}
+          </button>
+        {/if}
+
         <button
           class="header-button"
           type="button"
           aria-label="Minimize {title}"
-          title="Minimize"
-          onclick={onClose}
+          title={fullscreen && onToggleFullscreen ? 'Dock to side panel' : 'Minimize'}
+          onclick={fullscreen && onToggleFullscreen ? onToggleFullscreen : onClose}
         >
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path d="M5 13.5h10" />
@@ -185,6 +212,18 @@
 
   .panel-shell.dragging {
     user-select: none;
+  }
+
+  .panel-shell.fullscreen {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: 52px;
+    width: auto;
+    flex-basis: auto;
+    z-index: 45;
+    border-left: 0;
   }
 
   .resize-handle {
@@ -245,6 +284,16 @@
     align-items: center;
     justify-content: space-between;
     user-select: none;
+  }
+
+  .panel-shell.fullscreen .panel-header {
+    height: 44px;
+    flex: 0 0 44px;
+    border-bottom: 1px solid var(--dark-border-subtle);
+  }
+
+  .panel-shell.fullscreen.light .panel-header {
+    border-bottom-color: #e6e9ef;
   }
 
   .panel-title-group {

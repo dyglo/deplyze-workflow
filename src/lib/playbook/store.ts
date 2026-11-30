@@ -5,6 +5,21 @@ import { loadWorkspaceJson, makeWorkspaceId, saveWorkspaceJson } from '../worksp
 
 export type PlaybookGrade = 'A+' | 'B' | 'Mistake';
 export type PlaybookOutcome = 'Win' | 'Loss' | 'BE' | 'Missed';
+export type JournalDirection = 'long' | 'short';
+export type JournalDayStatus = 'traded' | 'none' | 'holiday';
+
+export interface JournalTimeframeScreenshots {
+  htf: NoteAttachment | null;
+  mtf: NoteAttachment | null;
+  ltf: NoteAttachment | null;
+}
+
+export interface JournalDayOverride {
+  date: string; // YYYY-MM-DD
+  status: 'none' | 'holiday';
+  note?: string;
+  updatedAt: string;
+}
 
 export const DEFAULT_SETUP_TYPES: string[] = [
   'CHoCH Reversal',
@@ -18,11 +33,20 @@ export interface PlaybookEntry {
   title: string;
   symbol: string;
   fullSymbol: string;
+  assetCategory?: string;
   date: string; // YYYY-MM-DD
   setupType: string;
   grade: PlaybookGrade;
   outcome: PlaybookOutcome;
   rMultiple: number | null;
+  direction?: JournalDirection;
+  entryPrice?: number | null;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  pnlUsd?: number | null;
+  tradesCount?: number;
+  winRatePct?: number | null;
+  timeframeScreenshots?: JournalTimeframeScreenshots;
   notes: string;
   attachments: NoteAttachment[];
   sourceNoteId?: string;
@@ -36,6 +60,7 @@ export interface PlaybookEntry {
 export interface PlaybookState {
   entries: PlaybookEntry[];
   customSetupTypes: string[];
+  dayOverrides?: Record<string, JournalDayOverride>;
 }
 
 export interface PlaybookEdgeSummary {
@@ -49,13 +74,28 @@ export interface PlaybookEdgeSummary {
 
 const STORAGE_KEY = 'playbook';
 
-let storeState: PlaybookState = { entries: [], customSetupTypes: [] };
+let storeState: PlaybookState = { entries: [], customSetupTypes: [], dayOverrides: {} };
 let hydrated = false;
 let hydrationPromise: Promise<PlaybookState> | null = null;
 const listeners = new Set<(s: PlaybookState) => void>();
 
 function emit() {
   for (const fn of listeners) fn(storeState);
+}
+
+function normalizeNullableNumber(val: unknown): number | null {
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+}
+
+function normalizeTimeframeScreenshots(
+  raw: Partial<JournalTimeframeScreenshots> | undefined
+): JournalTimeframeScreenshots | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const htf = raw.htf && typeof raw.htf.filename === 'string' ? raw.htf : null;
+  const mtf = raw.mtf && typeof raw.mtf.filename === 'string' ? raw.mtf : null;
+  const ltf = raw.ltf && typeof raw.ltf.filename === 'string' ? raw.ltf : null;
+  if (!htf && !mtf && !ltf) return undefined;
+  return { htf, mtf, ltf };
 }
 
 function normalizeEntry(raw: Partial<PlaybookEntry>): PlaybookEntry {
@@ -69,19 +109,38 @@ function normalizeEntry(raw: Partial<PlaybookEntry>): PlaybookEntry {
     raw.outcome === 'Missed'
       ? raw.outcome
       : 'Win';
-  const rMultiple =
-    typeof raw.rMultiple === 'number' && Number.isFinite(raw.rMultiple) ? raw.rMultiple : null;
+  const rMultiple = normalizeNullableNumber(raw.rMultiple);
+  const pnlUsd = normalizeNullableNumber(raw.pnlUsd);
+  const entryPrice = normalizeNullableNumber(raw.entryPrice);
+  const stopLoss = normalizeNullableNumber(raw.stopLoss);
+  const takeProfit = normalizeNullableNumber(raw.takeProfit);
+  const winRatePct = normalizeNullableNumber(raw.winRatePct);
+  const tradesCount =
+    typeof raw.tradesCount === 'number' && Number.isFinite(raw.tradesCount) && raw.tradesCount > 0
+      ? Math.round(raw.tradesCount)
+      : undefined;
+  const direction: JournalDirection | undefined =
+    raw.direction === 'long' || raw.direction === 'short' ? raw.direction : undefined;
 
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : makeWorkspaceId('pb'),
     title: typeof raw.title === 'string' ? raw.title : '',
     symbol: typeof raw.symbol === 'string' && raw.symbol ? raw.symbol : 'XAUUSD',
     fullSymbol: typeof raw.fullSymbol === 'string' && raw.fullSymbol ? raw.fullSymbol : 'OANDA:XAUUSD',
+    assetCategory: typeof raw.assetCategory === 'string' && raw.assetCategory ? raw.assetCategory : undefined,
     date: typeof raw.date === 'string' && raw.date ? raw.date : todayNairobiIso(),
     setupType: typeof raw.setupType === 'string' ? raw.setupType : '',
     grade,
     outcome,
     rMultiple,
+    direction,
+    entryPrice,
+    stopLoss,
+    takeProfit,
+    pnlUsd,
+    tradesCount,
+    winRatePct,
+    timeframeScreenshots: normalizeTimeframeScreenshots(raw.timeframeScreenshots),
     notes: typeof raw.notes === 'string' ? raw.notes : '',
     attachments: Array.isArray(raw.attachments) ? raw.attachments : [],
     sourceNoteId: typeof raw.sourceNoteId === 'string' ? raw.sourceNoteId : undefined,
@@ -105,7 +164,8 @@ export async function initPlaybookStore(): Promise<PlaybookState> {
   if (!hydrationPromise) {
     hydrationPromise = loadWorkspaceJson<PlaybookState>(STORAGE_KEY, {
       entries: [],
-      customSetupTypes: []
+      customSetupTypes: [],
+      dayOverrides: {}
     })
       .then((loaded) => {
         const diskEntries = Array.isArray(loaded?.entries)
@@ -114,6 +174,10 @@ export async function initPlaybookStore(): Promise<PlaybookState> {
         const diskCustom = Array.isArray(loaded?.customSetupTypes)
           ? loaded.customSetupTypes.filter((t) => typeof t === 'string' && t.trim().length > 0)
           : [];
+        const diskOverrides: Record<string, JournalDayOverride> =
+          loaded?.dayOverrides && typeof loaded.dayOverrides === 'object'
+            ? { ...loaded.dayOverrides }
+            : {};
 
         // Merge any entries added in memory before hydration resolved
         const memIds = new Set(storeState.entries.map((e) => e.id));
@@ -124,8 +188,16 @@ export async function initPlaybookStore(): Promise<PlaybookState> {
         const mergedCustom = Array.from(
           new Set([...storeState.customSetupTypes, ...diskCustom])
         );
+        const mergedOverrides = {
+          ...diskOverrides,
+          ...(storeState.dayOverrides ?? {})
+        };
 
-        storeState = { entries: mergedEntries, customSetupTypes: mergedCustom };
+        storeState = {
+          entries: mergedEntries,
+          customSetupTypes: mergedCustom,
+          dayOverrides: mergedOverrides
+        };
         hydrated = true;
         emit();
         return storeState;
@@ -214,6 +286,34 @@ export function deletePlaybookEntry(id: string): void {
   });
 }
 
+export function setJournalDayOverride(
+  date: string,
+  status: 'none' | 'holiday',
+  note?: string
+): void {
+  const nextOverrides = { ...(storeState.dayOverrides ?? {}) };
+  nextOverrides[date] = {
+    date,
+    status,
+    note: note?.trim() || (status === 'holiday' ? 'Market Closed' : undefined),
+    updatedAt: new Date().toISOString()
+  };
+  commit({
+    ...storeState,
+    dayOverrides: nextOverrides
+  });
+}
+
+export function clearJournalDayOverride(date: string): void {
+  if (!storeState.dayOverrides || !storeState.dayOverrides[date]) return;
+  const nextOverrides = { ...storeState.dayOverrides };
+  delete nextOverrides[date];
+  commit({
+    ...storeState,
+    dayOverrides: nextOverrides
+  });
+}
+
 export function hasPlaybookEntryForNote(noteId: string): boolean {
   return storeState.entries.some((e) => e.sourceNoteId === noteId);
 }
@@ -252,6 +352,8 @@ export async function saveNoteToPlaybook(note: Note): Promise<PlaybookEntry> {
   upsertPlaybookEntry(entry);
   return entry;
 }
+
+export const saveNoteToJournal = saveNoteToPlaybook;
 
 function dataUrlToBlob(dataUrl: string): Blob | null {
   try {
@@ -371,6 +473,11 @@ export async function savePaperTradeToPlaybook(params: {
     grade,
     outcome,
     rMultiple: params.realizedR,
+    direction: params.side,
+    entryPrice: params.entryPrice,
+    pnlUsd: Math.round(params.realizedPnl * 100) / 100,
+    tradesCount: 1,
+    winRatePct: outcome === 'Win' ? 100 : outcome === 'Loss' ? 0 : 50,
     notes: summaryLines.join('\n'),
     attachments: [],
     sourcePaperTradeId: params.tradeId,

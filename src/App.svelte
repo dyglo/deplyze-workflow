@@ -8,7 +8,6 @@
   import ChartGrid from './lib/ChartGrid.svelte';
   import SymbolInsightsPage from './lib/insights/SymbolInsightsPage.svelte';
   import type { InsightsViewId } from './lib/insights/symbolInsightsApi';
-  import ScreenerPanel from './lib/panels/ScreenerPanel.svelte';
   import ClosePositionModal from './lib/paper/ClosePositionModal.svelte';
   import ModifyPositionModal from './lib/paper/ModifyPositionModal.svelte';
   import OrderTicketPanel from './lib/paper/OrderTicketPanel.svelte';
@@ -26,7 +25,7 @@
     subscribeStrategies
   } from './lib/strategy/store';
   import type { StrategyWorkspaceState } from './lib/strategy/types';
-  import Rail from './lib/Rail.svelte';
+  import Rail, { type ExpandableRailId } from './lib/Rail.svelte';
   import TitleBar from './lib/TitleBar.svelte';
   import {
     evaluateAlertsWithPrice,
@@ -89,7 +88,7 @@
   let paperModalMode: 'connect' | 'settings' | null = null;
   let closingPosition: PaperPosition | null = null;
   let modifyingPosition: { position: PaperPosition; focusField: 'tp' | 'sl' | null } | null = null;
-  let screenerFullscreen = false;
+  let expandedPanel: ExpandableRailId | null = null;
   let pendingRangeAnalysis: PendingRangeAnalysisRequest | null = null;
   let rangeToggleSeqByTab: Record<string, number> = {};
   let rangeActiveByTab: Record<string, boolean> = {};
@@ -188,6 +187,20 @@
     };
     window.addEventListener('keydown', handleGlobalUndoKey);
 
+    const handleGlobalExpandEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || !expandedPanel) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
+      expandedPanel = null;
+    };
+    window.addEventListener('keydown', handleGlobalExpandEscape);
+
     let cleanupMq: (() => void) | undefined;
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -209,6 +222,7 @@
       unsubToasts();
       window.clearInterval(notePurgeTimer);
       window.removeEventListener('keydown', handleGlobalUndoKey);
+      window.removeEventListener('keydown', handleGlobalExpandEscape);
       cleanupMq?.();
     };
   });
@@ -304,6 +318,7 @@
 
   function selectTab(tabId: string) {
     symbolInsights = null;
+    expandedPanel = null;
     if (activeGroup.activeTabId === tabId) return;
     commitTabs({
       ...tabsState,
@@ -315,6 +330,7 @@
 
   function addTab() {
     symbolInsights = null;
+    expandedPanel = null;
     const newTab = createTab();
     commitTabs({
       ...tabsState,
@@ -444,7 +460,7 @@
 
   function applyAgentChartDesk(patch: ChartDeskPatch): () => void {
     symbolInsights = null;
-    screenerFullscreen = false;
+    expandedPanel = null;
     const prevTabsSnapshot: TabsState = JSON.parse(JSON.stringify(tabsState)) as TabsState;
 
     const curGroup = getActiveGroup(tabsState);
@@ -561,6 +577,7 @@
     description: string,
     view: InsightsViewId
   ) {
+    expandedPanel = null;
     symbolInsights = { symbol, shortName, description, view };
   }
 
@@ -575,6 +592,7 @@
 
   function focusOrOpenSymbolTab(symbol: string, shortName: string) {
     symbolInsights = null;
+    expandedPanel = null;
     const targetFull = symbol.trim().toUpperCase();
     const targetShort = (shortName || extractShortSymbol(symbol)).trim().toUpperCase();
     const existing = activeGroup.tabs.find((t) => {
@@ -807,23 +825,6 @@
             onClose={closeSymbolInsights}
           />
         {/if}
-
-        {#if screenerFullscreen}
-          <ScreenerPanel
-            {theme}
-            fullscreen={true}
-            onToggleFullscreen={() => (screenerFullscreen = false)}
-            onSelectSymbol={(sym, short) => {
-              screenerFullscreen = false;
-              loadSymbolInActiveTab(sym, short);
-            }}
-            onOpenSymbolInsights={(sym, short, desc, v) => {
-              screenerFullscreen = false;
-              openSymbolInsights(sym, short, desc, v);
-            }}
-            onClose={() => (screenerFullscreen = false)}
-          />
-        {/if}
       </div>
 
       {#if bottomDockVisible}
@@ -871,13 +872,13 @@
       insightsOpen={Boolean(symbolInsights)}
       onOpenSymbolInsights={openSymbolInsights}
       onSelectInsightsSymbol={syncInsightsSymbol}
-      {screenerFullscreen}
-      onToggleScreenerFullscreen={() => (screenerFullscreen = !screenerFullscreen)}
-      onCloseScreenerFullscreen={() => (screenerFullscreen = false)}
+      {expandedPanel}
+      onToggleExpandPanel={(id) => (expandedPanel = expandedPanel === id ? null : id)}
+      onCollapseExpandedPanel={() => (expandedPanel = null)}
       rangeAnalysisActive={Boolean(rangeActiveByTab[activeTab.id])}
       onToggleRangeAnalysis={() => {
         symbolInsights = null;
-        screenerFullscreen = false;
+        expandedPanel = null;
         const tid = activeTab.id;
         rangeToggleSeqByTab = { ...rangeToggleSeqByTab, [tid]: (rangeToggleSeqByTab[tid] ?? 0) + 1 };
       }}
@@ -982,6 +983,7 @@
   }
 
   .workspace {
+    position: relative;
     width: 100%;
     height: calc(100vh - 34px);
     display: flex;

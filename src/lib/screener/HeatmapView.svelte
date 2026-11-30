@@ -27,7 +27,6 @@
     onChangeScope: (next: ScreenerScopeId) => void;
     onSelectSymbol: (symbol: string, shortName: string) => void;
     onSwitchToTable: () => void;
-    onToggleFullscreen: () => void;
   }
 
   let {
@@ -37,8 +36,7 @@
     fullscreen,
     onChangeScope,
     onSelectSymbol,
-    onSwitchToTable,
-    onToggleFullscreen
+    onSwitchToTable
   }: Props = $props();
 
   let sizeBy = $state<HeatmapSizeBy>('mono');
@@ -535,24 +533,6 @@
           </div>
         {/if}
       </div>
-
-      <button
-        class="tv-icon-btn"
-        type="button"
-        title={fullscreen ? 'Exit fullscreen' : 'Fullscreen mode'}
-        aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen mode'}
-        onclick={onToggleFullscreen}
-      >
-        {#if fullscreen}
-          <svg viewBox="0 0 18 18" aria-hidden="true">
-            <path d="M6.5 3.5v3h-3M11.5 3.5v3h3M6.5 14.5v-3h-3M11.5 14.5v-3h3" />
-          </svg>
-        {:else}
-          <svg viewBox="0 0 18 18" aria-hidden="true">
-            <path d="M3.5 6.5v-3h3M14.5 6.5v-3h-3M3.5 11.5v3h3M14.5 11.5v3h-3" />
-          </svg>
-        {/if}
-      </button>
     </div>
   </div>
 
@@ -629,6 +609,9 @@
                   {#if display.valueMode !== 'none'}
                     <span class="tile-val">{formatMetricValue(tile.row)}</span>
                   {/if}
+                  {#if fullscreen && tile.w >= 138 && tile.h >= 96 && display.valueMode === 'color_metric'}
+                    <span class="tile-sub">{formatQuotePrice(tile.row.price, tile.row.shortName)}</span>
+                  {/if}
                 {:else if tier === 'medium'}
                   {#if display.titleMode !== 'none'}
                     <span class="tile-title sm">
@@ -686,6 +669,9 @@
             {/if}
             {#if display.valueMode !== 'none'}
               <span class="tile-val">{formatMetricValue(tile.row)}</span>
+            {/if}
+            {#if fullscreen && tile.w >= 138 && tile.h >= 96 && display.valueMode === 'color_metric'}
+              <span class="tile-sub">{formatQuotePrice(tile.row.price, tile.row.shortName)}</span>
             {/if}
           {:else if tier === 'medium'}
             {#if display.titleMode !== 'none'}
@@ -809,6 +795,14 @@
 
   .hm-root.light .hm-toolbar {
     border-bottom-color: #e6e9ef;
+  }
+
+  .tile-sub {
+    font-size: 10.5px;
+    opacity: 0.78;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+    margin-top: 1px;
   }
 
   .hm-left-controls,
