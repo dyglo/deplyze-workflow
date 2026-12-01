@@ -135,19 +135,15 @@
     let closeHookCancelled = false;
     if (isTauri()) {
       const appWindow = getCurrentWindow();
-      let allowClose = false;
       let closeFlushInFlight = false;
       void appWindow
-        .onCloseRequested(async (event) => {
-          if (allowClose) return;
-          event.preventDefault();
+        .onCloseRequested(async () => {
           if (closeFlushInFlight) return;
           closeFlushInFlight = true;
           try {
-            await flushAllCharts(1500);
-          } finally {
-            allowClose = true;
-            await appWindow.close();
+            await flushAllCharts(1200);
+          } catch {
+            // Never block window close on flush failure
           }
         })
         .then((unlisten) => {
