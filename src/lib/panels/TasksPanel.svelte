@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import ObjectTreeCard from '../chart/ObjectTreeCard.svelte';
   import PanelShell from './PanelShell.svelte';
   import SessionClockStrip from './SessionClockStrip.svelte';
   import { loadRoutinesState, type RitualItem } from '../routines/store';
@@ -25,27 +26,14 @@
     subscribePlaybook,
     type PlaybookState
   } from '../playbook/store';
-  import { getPaperInstrumentSpec } from '../paper/instruments';
   import {
-    computeAccountMetrics,
-    getActivePaperAccount,
-    getPaperLiveQuote,
-    pushOrderDraft,
-    subscribePaper,
-    subscribePaperQuotes
-  } from '../paper/store';
-  import type { OrderSide, OrderType, PaperLedgerState, PaperLiveQuote } from '../paper/types';
-  import {
-    formatQuotePrice,
     loadWatchlistState,
     type BiasDirection,
     type WatchlistState
   } from '../watchlist/store';
   import { makeWorkspaceId } from '../workspace/storage';
   import {
-    calculatePositionSize,
     createDefaultTasksState,
-    logPreTradePlanToNotes,
     saveTasksState,
     subscribeTasks,
     type TasksState
@@ -59,7 +47,7 @@
     onClose: () => void;
   }
 
-  let { theme, activeSymbol, activeFullSymbol, activePrice, onClose }: Props = $props();
+  let { theme, activeSymbol, activeFullSymbol, onClose }: Props = $props();
 
   type TabId = 'pretrade' | 'todo';
   type TodoFilter = 'open' | 'done' | 'all';
@@ -71,22 +59,11 @@
   let newRuleText = $state('');
   let newTodoText = $state('');
   let tagSymbolOnTodo = $state(true);
-  let showContractOverride = $state(false);
-  let loggedFeedback = $state(false);
-  let paperSentFeedback = $state(false);
-  let paperState = $state<PaperLedgerState | null>(null);
-  let paperQuotes = $state<Record<string, PaperLiveQuote>>({});
 
   // One-time non-destructive migration banner for retired Routines rituals
   const ROUTINES_MIGRATION_KEY = 'deplyzeworkflow.routines_migrated_v1';
   let legacyRituals = $state<RitualItem[]>([]);
   let showLegacyBanner = $state(false);
-
-  const paperEquity = $derived.by(() => {
-    if (!paperState?.connected) return null;
-    const acc = getActivePaperAccount(paperState);
-    return computeAccountMetrics(acc, paperQuotes).equity;
-  });
 
   // Live Pre-Trade Guardrail inputs (Calendar + Macro Regime + Watchlist Bias + Playbook Edge)
   let playbookState = $state<PlaybookState>({ entries: [], customSetupTypes: [] });
@@ -148,8 +125,6 @@
   const allReady = $derived(totalRules > 0 && checkedCount === totalRules);
   const progressPct = $derived(totalRules > 0 ? Math.round((checkedCount / totalRules) * 100) : 0);
 
-  const calc = $derived(calculatePositionSize(activeSymbol || 'XAUUSD', tasksState.risk));
-
   const visibleTodos = $derived.by(() => {
     if (todoFilter === 'open') return tasksState.todos.filter((t) => !t.done);
     if (todoFilter === 'done') return tasksState.todos.filter((t) => t.done);
@@ -193,13 +168,6 @@
         calendarLoaded = true;
       });
 
-    const unsubPaper = subscribePaper((s) => {
-      paperState = s;
-    });
-    const unsubPaperQuotes = subscribePaperQuotes((q) => {
-      paperQuotes = q;
-    });
-
     const alreadyDismissed =
       typeof localStorage !== 'undefined' && localStorage.getItem(ROUTINES_MIGRATION_KEY) === '1';
     if (!alreadyDismissed) {
@@ -218,8 +186,6 @@
     return () => {
       unsubTasks();
       unsubPlaybook();
-      unsubPaper();
-      unsubPaperQuotes();
     };
   });
 
@@ -257,77 +223,6 @@
       ...tasksState,
       rules: tasksState.rules.map((r) => ({ ...r, checked: false }))
     });
-  }
-
-  function updateRisk<K extends keyof TasksState['risk']>(key: K, value: TasksState['risk'][K]) {
-    commit({
-      ...tasksState,
-      risk: { ...tasksState.risk, [key]: value }
-    });
-  }
-
-  function fillLiveEntry() {
-    if (typeof activePrice !== 'number' || !Number.isFinite(activePrice)) return;
-    const raw = formatQuotePrice(activePrice, activeSymbol).replace(/,/g, '');
-    updateRisk('entry', raw);
-  }
-
-  function fillPaperEquity() {
-    if (paperEquity === null || !Number.isFinite(paperEquity)) return;
-    updateRisk('accountBalance', Number(paperEquity.toFixed(2)));
-  }
-
-  function handleSendToPaperTicket() {
-    if (!calc.valid || !calc.direction) return;
-    const sym = activeFullSymbol || activeSymbol || 'OANDA:XAUUSD';
-    const short = activeSymbol || 'XAUUSD';
-    const spec = getPaperInstrumentSpec(sym);
-    const side: OrderSide = calc.direction === 'LONG' ? 'buy' : 'sell';
-    const entry = Number(tasksState.risk.entry);
-    const sl = Number(tasksState.risk.stopLoss);
-    const tp = Number(tasksState.risk.takeProfit);
-    const units = Number((calc.lotSize * spec.lotUnits).toFixed(4));
-    const liveQ = getPaperLiveQuote(sym);
-
-    let type: OrderType = 'limit';
-    if (liveQ && Number.isFinite(entry) && Math.abs(entry - liveQ.last) <= spec.pipSize * 5) {
-      type = 'market';
-    } else if (liveQ && Number.isFinite(entry)) {
-      const isStop =
-        (side === 'buy' && entry > liveQ.ask) || (side === 'sell' && entry < liveQ.bid);
-      type = isStop ? 'stop' : 'limit';
-    }
-
-    pushOrderDraft({
-      symbol: sym,
-      shortName: short,
-      side,
-      type,
-      price: type === 'market' ? null : entry,
-      quantity: units >= 10 ? Math.round(units) : units,
-      stopLoss: Number.isFinite(sl) && sl > 0 ? sl : null,
-      takeProfit: Number.isFinite(tp) && tp > 0 ? tp : null,
-      source: 'sizer'
-    });
-
-    paperSentFeedback = true;
-    setTimeout(() => {
-      paperSentFeedback = false;
-    }, 2000);
-  }
-
-  async function handleLogToNotes() {
-    await logPreTradePlanToNotes({
-      symbol: activeSymbol || 'XAUUSD',
-      fullSymbol: activeFullSymbol || activeSymbol || 'OANDA:XAUUSD',
-      rules: tasksState.rules,
-      risk: tasksState.risk,
-      calc
-    });
-    loggedFeedback = true;
-    setTimeout(() => {
-      loggedFeedback = false;
-    }, 2000);
   }
 
   function addTodo() {
@@ -603,168 +498,8 @@
           </div>
         </div>
 
-        <!-- Position Size & Risk Calculator -->
-        <div class="section-card">
-          <div class="card-head">
-            <div class="head-left">
-              <span class="card-title">Position Size</span>
-              <span class="spec-hint">{calc.specLabel}</span>
-            </div>
-            <button
-              class="text-btn"
-              type="button"
-              onclick={() => (showContractOverride = !showContractOverride)}
-            >
-              {showContractOverride ? 'Auto' : 'Contract'}
-            </button>
-          </div>
-
-          {#if showContractOverride}
-            <div class="field-single">
-              <label for="tk-contract">Contract size / lot (blank = auto)</label>
-              <input
-                id="tk-contract"
-                type="number"
-                step="any"
-                placeholder="e.g. 100 for Gold, 100000 for FX"
-                value={tasksState.risk.contractSizeOverride}
-                oninput={(e) =>
-                  updateRisk('contractSizeOverride', (e.currentTarget as HTMLInputElement).value)
-                }
-              />
-            </div>
-          {/if}
-
-          <div class="calc-grid">
-            <div class="field">
-              <div class="label-row">
-                <label for="tk-bal">Account ($)</label>
-                {#if paperEquity !== null}
-                  <button class="live-fill" type="button" onclick={fillPaperEquity}>Paper</button>
-                {/if}
-              </div>
-              <input
-                id="tk-bal"
-                type="number"
-                step="any"
-                min="0"
-                value={tasksState.risk.accountBalance}
-                oninput={(e) =>
-                  updateRisk('accountBalance', Number((e.currentTarget as HTMLInputElement).value) || 0)
-                }
-              />
-            </div>
-
-            <div class="field">
-              <label for="tk-risk">Risk (%)</label>
-              <input
-                id="tk-risk"
-                type="number"
-                step="0.1"
-                min="0"
-                max="100"
-                value={tasksState.risk.riskPercent}
-                oninput={(e) =>
-                  updateRisk('riskPercent', Number((e.currentTarget as HTMLInputElement).value) || 0)
-                }
-              />
-            </div>
-
-            <div class="field">
-              <div class="label-row">
-                <label for="tk-entry">Entry</label>
-                {#if typeof activePrice === 'number' && Number.isFinite(activePrice)}
-                  <button class="live-fill" type="button" onclick={fillLiveEntry}>Use live</button>
-                {/if}
-              </div>
-              <input
-                id="tk-entry"
-                type="number"
-                step="any"
-                placeholder="Price"
-                value={tasksState.risk.entry}
-                oninput={(e) => updateRisk('entry', (e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-
-            <div class="field">
-              <label for="tk-sl">Stop Loss</label>
-              <input
-                id="tk-sl"
-                type="number"
-                step="any"
-                placeholder="Invalidation"
-                value={tasksState.risk.stopLoss}
-                oninput={(e) => updateRisk('stopLoss', (e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
-          </div>
-
-          <div class="field-single">
-            <label for="tk-tp">Take Profit (optional, for R:R)</label>
-            <input
-              id="tk-tp"
-              type="number"
-              step="any"
-              placeholder="Target price"
-              value={tasksState.risk.takeProfit}
-              oninput={(e) => updateRisk('takeProfit', (e.currentTarget as HTMLInputElement).value)}
-            />
-          </div>
-
-          <div class="calc-result" class:valid={calc.valid}>
-            <div class="result-top">
-              <div>
-                <div class="res-label">Recommended Size</div>
-                <div class="res-lots">
-                  {calc.valid ? `${calc.lotSize.toFixed(2)} lots` : '—'}
-                </div>
-              </div>
-              {#if calc.direction}
-                <span class="dir-pill" class:long={calc.direction === 'LONG'} class:short={calc.direction === 'SHORT'}>
-                  {calc.direction}
-                </span>
-              {/if}
-            </div>
-
-            <div class="result-metrics">
-              <div class="metric">
-                <span class="m-lbl">Risk</span>
-                <span class="m-val">${calc.riskAmount.toFixed(2)}</span>
-              </div>
-              <div class="metric">
-                <span class="m-lbl">SL Dist</span>
-                <span class="m-val">
-                  {calc.valid ? `${calc.slPips.toFixed(1)} ${calc.pipName}` : '—'}
-                </span>
-              </div>
-              <div class="metric">
-                <span class="m-lbl">R:R</span>
-                <span
-                  class="m-val"
-                  class:good-rr={calc.rrRatio !== null && calc.rrRatio >= 2}
-                  class:weak-rr={calc.rrRatio !== null && calc.rrRatio < 1.5}
-                >
-                  {calc.rrRatio !== null ? `1 : ${calc.rrRatio.toFixed(2)}` : '—'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div class="plan-actions">
-            <button
-              class="log-btn primary-paper"
-              type="button"
-              disabled={!calc.valid || !calc.direction}
-              onclick={handleSendToPaperTicket}
-            >
-              {paperSentFeedback ? 'Sent to Ticket' : 'Send to Paper Ticket'}
-            </button>
-            <button class="log-btn" type="button" onclick={() => void handleLogToNotes()}>
-              {loggedFeedback ? 'Saved to Notes' : 'Log to Notes'}
-            </button>
-          </div>
-        </div>
+        <!-- Chart Object Tree (live TradingView drawings & indicators) -->
+        <ObjectTreeCard {theme} {activeSymbol} {activeFullSymbol} />
       {:else}
         <!-- Trading To-Do tab -->
         <div class="section-card">
@@ -982,8 +717,7 @@
     font-weight: 700;
   }
 
-  .sym-pill,
-  .spec-hint {
+  .sym-pill {
     padding: 2px 7px;
     border-radius: 5px;
     font-size: 10.5px;
@@ -1137,9 +871,7 @@
   }
 
   .add-inline input,
-  .todo-compose input,
-  .field input,
-  .field-single input {
+  .todo-compose input {
     width: 100%;
     box-sizing: border-box;
     height: 30px;
@@ -1183,160 +915,6 @@
   .add-submit:disabled {
     opacity: 0.4;
     cursor: default;
-  }
-
-  /* Risk calc */
-  .calc-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-
-  .field,
-  .field-single {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .field label,
-  .field-single label {
-    font-size: 11px;
-    color: var(--tk-secondary);
-  }
-
-  .label-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .live-fill {
-    border: 0;
-    background: transparent;
-    color: #2962ff;
-    font: inherit;
-    font-size: 10.5px;
-    font-weight: 600;
-    cursor: pointer;
-    padding: 0;
-  }
-
-  .calc-result {
-    padding: 10px 11px;
-    border-radius: 9px;
-    background: var(--tk-surface);
-    border: 1px solid var(--tk-border-soft);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .result-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .res-label {
-    font-size: 11px;
-    color: var(--tk-secondary);
-  }
-
-  .res-lots {
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .dir-pill {
-    padding: 3px 8px;
-    border-radius: 6px;
-    font-size: 11px;
-    font-weight: 700;
-  }
-
-  .dir-pill.long {
-    background: rgba(8, 153, 129, 0.15);
-    color: #089981;
-  }
-
-  .dir-pill.short {
-    background: rgba(242, 54, 69, 0.15);
-    color: #f23645;
-  }
-
-  .result-metrics {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
-    padding-top: 7px;
-    border-top: 1px solid var(--tk-border-soft);
-  }
-
-  .metric {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .m-lbl {
-    font-size: 10.5px;
-    color: var(--tk-secondary);
-  }
-
-  .m-val {
-    font-size: 12px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .good-rr {
-    color: #089981;
-  }
-
-  .weak-rr {
-    color: #f23645;
-  }
-
-  .plan-actions {
-    display: grid;
-    grid-template-columns: 1.25fr 1fr;
-    gap: 6px;
-  }
-
-  .log-btn {
-    height: 32px;
-    border: 1px solid var(--tk-border);
-    border-radius: 8px;
-    background: transparent;
-    color: var(--tk-text);
-    font: inherit;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background-color 130ms ease, opacity 130ms ease;
-  }
-
-  .log-btn.primary-paper {
-    background: var(--tk-btn-bg);
-    color: var(--tk-btn-fg);
-    border-color: transparent;
-  }
-
-  .log-btn:disabled {
-    opacity: 0.42;
-    cursor: not-allowed;
-  }
-
-  .log-btn:hover:not(:disabled) {
-    background: var(--tk-hover);
-  }
-
-  .log-btn.primary-paper:hover:not(:disabled) {
-    background: var(--tk-btn-bg);
-    opacity: 0.9;
   }
 
   .legacy-banner {

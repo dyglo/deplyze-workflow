@@ -329,6 +329,51 @@ export function formatWorkspaceSnapshotForPrompt(workspace?: AiWorkspaceSnapshot
     lines.push(`- Active AI Chart Levels on current symbol: ${lvls}`);
   }
 
+  if (workspace.userChartObjects) {
+    const obj = workspace.userChartObjects;
+    const symLabel = obj.symbol ? obj.symbol.split(':').pop() || obj.symbol : 'active chart';
+    const tfLabel = obj.interval ? ` (${obj.interval})` : '';
+    if (obj.drawings && obj.drawings.length > 0) {
+      lines.push(
+        `- User's Manual Chart Drawings on ${symLabel}${tfLabel} (${obj.drawings.length}):`
+      );
+      for (const d of obj.drawings.slice(0, 20)) {
+        const prices = (d.points ?? [])
+          .map((pt) => pt.price)
+          .filter((p): p is number => typeof p === 'number' && Number.isFinite(p));
+        let coordsStr = '';
+        if (prices.length === 1) {
+          coordsStr = ` @ ${prices[0]}`;
+        } else if (prices.length >= 2) {
+          const minP = Math.min(...prices);
+          const maxP = Math.max(...prices);
+          const isZone = /rect|zone|channel|fib|range|position/i.test(d.toolLabel);
+          coordsStr = isZone
+            ? ` [zone ${minP}–${maxP}]`
+            : ` [${prices.slice(0, 4).join(' -> ')}]`;
+        }
+        const flags: string[] = [];
+        if (d.visible === false) flags.push('hidden');
+        if (d.locked === true) flags.push('locked');
+        const flagStr = flags.length > 0 ? ` (${flags.join(', ')})` : '';
+        const textStr =
+          d.text && d.text.trim() && d.text.trim() !== d.title.trim()
+            ? ` note="${d.text.trim().slice(0, 80)}"`
+            : '';
+        const label =
+          d.title && d.title !== d.toolLabel ? `${d.toolLabel} "${d.title}"` : d.toolLabel || d.title;
+        lines.push(`  • ${label}${coordsStr}${textStr}${flagStr}`);
+      }
+    }
+    if (obj.indicators && obj.indicators.length > 0) {
+      const indList = obj.indicators
+        .slice(0, 12)
+        .map((i) => `${i.name}${i.visible === false ? ' (hidden)' : ''}`)
+        .join(', ');
+      lines.push(`- User's Active Chart Indicators on ${symLabel}: ${indList}`);
+    }
+  }
+
   if (workspace.activeAlerts && workspace.activeAlerts.length > 0) {
     lines.push(
       `- Active Alerts (${workspace.activeAlerts.length}): ${workspace.activeAlerts

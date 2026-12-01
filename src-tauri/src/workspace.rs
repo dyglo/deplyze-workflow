@@ -1,8 +1,24 @@
+use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
+
+const MAX_HISTORY_PER_PANE: usize = 8;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartHistoryEntry {
+    pub version_id: String,
+    pub captured_at: u64,
+    pub symbol: String,
+    pub interval: String,
+    pub drawings_count: u64,
+    pub studies_count: u64,
+    pub bytes: u64,
+}
 
 static SAVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -129,6 +145,93 @@ pub async fn chart_state_load(
     .map_err(|e| format!("Chart state load task failed: {e}"))?
 }
 
+fn validate_history_version_id(version_id: &str) -> Result<(), String> {
+    if version_id.is_empty()
+        || version_id.len() > 64
+        || !version_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid chart history version id".to_string());
+    }
+    Ok(())
+}
+
+fn chart_history_dir(app: &AppHandle, pane_key: &str) -> Result<PathBuf, String> {
+    let dir = charts_dir(app)?.join(".history").join(pane_key);
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create workspace/charts/.history dir: {e}"))?;
+    Ok(dir)
+}
+
+fn snapshot_has_custom_state(content: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(content) else {
+        return false;
+    };
+    let drawings = val.get("drawingsCount").and_then(|v| v.as_u64()).unwrap_or(0);
+    let studies = val.get("studiesCount").and_then(|v| v.as_u64()).unwrap_or(0);
+    let style = val.get("chartStyle").and_then(|v| v.as_i64()).unwrap_or(1);
+    let custom_scale = val
+        .get("hasCustomScale")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    drawings > 0 || studies > 0 || style != 1 || custom_scale
+}
+
+fn append_chart_history_locked(hist_dir: &PathBuf, content: &str) {
+    if !snapshot_has_custom_state(content) {
+        return;
+    }
+    let mut existing: Vec<PathBuf> = fs::read_dir(hist_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    existing.sort();
+
+    // Avoid writing duplicate history files if the latest version has identical chartState bytes
+    if let Some(latest) = existing.last() {
+        if let Ok(prev) = fs::read_to_string(latest) {
+            if prev.len() == content.len() {
+                let prev_val = serde_json::from_str::<serde_json::Value>(&prev).ok();
+                let next_val = serde_json::from_str::<serde_json::Value>(content).ok();
+                if prev_val.as_ref().and_then(|v| v.get("chartState"))
+                    == next_val.as_ref().and_then(|v| v.get("chartState"))
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let version_id = format!("{now_ms:013}-{seq}");
+    let target = hist_dir.join(format!("{version_id}.json"));
+    let tmp = hist_dir.join(format!("{version_id}.tmp"));
+
+    if fs::write(&tmp, content).is_ok() {
+        if fs::rename(&tmp, &target).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return;
+        }
+        existing.push(target);
+        existing.sort();
+        if existing.len() > MAX_HISTORY_PER_PANE {
+            let remove_count = existing.len() - MAX_HISTORY_PER_PANE;
+            for old in existing.into_iter().take(remove_count) {
+                let _ = fs::remove_file(old);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn chart_state_save(
     app: AppHandle,
@@ -137,11 +240,103 @@ pub async fn chart_state_save(
 ) -> Result<(), String> {
     validate_chart_pane_key(&pane_key)?;
     let dir = charts_dir(&app)?;
+    let hist_dir = chart_history_dir(&app, &pane_key)?;
     tauri::async_runtime::spawn_blocking(move || {
-        save_json_file_locked(&dir, &pane_key, &content, "workspace/charts")
+        save_json_file_locked(&dir, &pane_key, &content, "workspace/charts")?;
+        let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+        append_chart_history_locked(&hist_dir, &content);
+        Ok(())
     })
     .await
     .map_err(|e| format!("Chart state save task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chart_state_history_list(
+    app: AppHandle,
+    pane_key: String,
+) -> Result<Vec<ChartHistoryEntry>, String> {
+    validate_chart_pane_key(&pane_key)?;
+    let hist_dir = chart_history_dir(&app, &pane_key)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut files: Vec<PathBuf> = fs::read_dir(&hist_dir)
+            .map_err(|e| format!("Failed to read chart history: {e}"))?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .collect();
+        files.sort();
+        files.reverse();
+
+        let mut out = Vec::new();
+        for path in files.into_iter().take(MAX_HISTORY_PER_PANE) {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let raw = match fs::read_to_string(&path) {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+            let captured_at = parsed
+                .as_ref()
+                .and_then(|v| v.get("capturedAt"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let symbol = parsed
+                .as_ref()
+                .and_then(|v| v.get("symbol"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let interval = parsed
+                .as_ref()
+                .and_then(|v| v.get("interval"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("D")
+                .to_string();
+            let drawings_count = parsed
+                .as_ref()
+                .and_then(|v| v.get("drawingsCount"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let studies_count = parsed
+                .as_ref()
+                .and_then(|v| v.get("studiesCount"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            out.push(ChartHistoryEntry {
+                version_id: stem.to_string(),
+                captured_at,
+                symbol,
+                interval,
+                drawings_count,
+                studies_count,
+                bytes,
+            });
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Chart history list task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chart_state_history_load(
+    app: AppHandle,
+    pane_key: String,
+    version_id: String,
+) -> Result<Option<String>, String> {
+    validate_chart_pane_key(&pane_key)?;
+    validate_history_version_id(&version_id)?;
+    let hist_dir = chart_history_dir(&app, &pane_key)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        load_json_file_locked(&hist_dir, &version_id, "workspace/charts/.history")
+    })
+    .await
+    .map_err(|e| format!("Chart history load task failed: {e}"))?
 }
 
 #[tauri::command]

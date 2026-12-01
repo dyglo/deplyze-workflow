@@ -71,10 +71,17 @@
     recordPersistenceError,
     registerChartFlusher,
     registerConnectedPane,
+    registerPaneObjectActionHandler,
+    registerPaneRestoreHandler,
+    registerPaneSyncReceiver,
     savePaneSnapshot,
     snapshotHasCustomState,
     unregisterConnectedPane,
-    type PersistedChartSnapshot
+    updatePaneObjectTree,
+    type ChartObjectAction,
+    type ChartObjectTree,
+    type PersistedChartSnapshot,
+    type SerializedLineToolsDTO
   } from './chart/persistenceStore';
   import { loadTradingView, type TvWidgetInstance } from './chart/tvLoader';
   import { toRgba, type ChartSettings } from './settings/chartSettings';
@@ -579,6 +586,75 @@
     const unregisterFlusher = registerChartFlusher(currentPaneId, (reason) =>
       captureAndSave(reason || 'flush')
     );
+    const unregisterObjectHandler = registerPaneObjectActionHandler(
+      currentPaneId,
+      async (action: ChartObjectAction): Promise<ChartObjectTree | null> => {
+        if (cancelled || !bridgeReady) return null;
+        try {
+          const payload: Record<string, unknown> = { action: action.action };
+          if ('id' in action) payload.id = action.id;
+          if ('value' in action) payload.value = action.value;
+          const res = await sendBridgeRequest<{
+            ok?: boolean;
+            tree?: ChartObjectTree | null;
+            error?: string;
+          }>('deplyze:chart-object-action', payload, 4000);
+          if (res?.ok) {
+            hadUserMutationAfterRestore = true;
+            scheduleCaptureSave();
+            return res.tree ?? null;
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      }
+    );
+    const unregisterRestoreHandler = registerPaneRestoreHandler(
+      currentPaneId,
+      async (snap: PersistedChartSnapshot): Promise<boolean> => {
+        if (cancelled || !bridgeReady) return false;
+        try {
+          const cur = untrack(() => ({ t: theme, s: settings }));
+          const res = await sendBridgeRequest<{ ok?: boolean; error?: string }>(
+            'deplyze:chart-restore',
+            {
+              snapshot: snap,
+              options: {
+                preserveCurrentTheme: true,
+                targetSymbol: resolveEmbedSafeTvSymbol(mountedSymbol),
+                targetInterval: mountedInterval,
+                overrides: buildLiveOverrides(cur.t, cur.s)
+              }
+            },
+            8000
+          );
+          if (res?.ok) {
+            hadExistingNonEmptySnapshot = snapshotHasCustomState(snap);
+            lastSavedFingerprint = computeFingerprint(snap);
+            return true;
+          }
+          return false;
+        } catch {
+          return false;
+        }
+      }
+    );
+    const unregisterSyncReceiver = registerPaneSyncReceiver(
+      currentPaneId,
+      async (sym: string, dto: SerializedLineToolsDTO): Promise<void> => {
+        if (cancelled || !bridgeReady || !hasRestored) return;
+        try {
+          await sendBridgeRequest(
+            'deplyze:chart-sync-drawings',
+            { symbol: sym, lineToolsDTO: dto },
+            4000
+          );
+        } catch {
+          // non-fatal sibling sync error
+        }
+      }
+    );
 
     function sendQuoteSubscribe() {
       const win = getIframeWindow();
@@ -654,6 +730,11 @@
             if (!isChartPersistenceEnabled() || !hasRestored) return;
             hadUserMutationAfterRestore = true;
             scheduleCaptureSave();
+            return;
+          }
+          if (bridgeMsg.type === 'deplyze:chart-objects-update') {
+            const tree = (bridgeMsg as { tree?: ChartObjectTree | null }).tree ?? null;
+            updatePaneObjectTree(currentPaneId, tree);
             return;
           }
           if (
@@ -797,6 +878,9 @@
       if (activeRequestBridge === sendBridgeRequest) activeRequestBridge = null;
       if (activeCaptureAndSave === captureAndSave) activeCaptureAndSave = null;
       unregisterFlusher();
+      unregisterObjectHandler();
+      unregisterRestoreHandler();
+      unregisterSyncReceiver();
       unregisterConnectedPane(currentPaneId);
       clearSaveTimers();
       for (const req of pendingBridgeReqs.values()) {

@@ -4,9 +4,13 @@
   import {
     flushAllCharts,
     getChartPersistenceStatus,
+    listActivePaneHistory,
     refreshSavedPanesCount,
+    restorePaneHistoryVersion,
     setChartPersistenceEnabled,
+    setCrossPaneSyncEnabled,
     subscribeChartPersistenceStatus,
+    type ChartHistoryEntry,
     type ChartPersistenceStatus
   } from '../chart/persistenceStore';
   import {
@@ -67,6 +71,10 @@
   let activeTab = $state<SettingsTab>(untrack(() => initialTab));
   let persistenceStatus = $state<ChartPersistenceStatus>(getChartPersistenceStatus());
   let flushingCharts = $state(false);
+  let historyPaneId = $state<string | null>(null);
+  let historyEntries = $state<ChartHistoryEntry[]>([]);
+  let selectedHistoryId = $state<string>('');
+  let restoringHistory = $state(false);
 
   // Local draft for persistent chart settings (committed on Ok, discarded on Cancel)
   // svelte-ignore state_referenced_locally
@@ -109,6 +117,24 @@
   let backupNotice = $state<{ kind: 'ok' | 'err'; text: string } | null>(null);
   let pendingRestore = $state<'folder' | 'zip' | null>(null);
 
+  async function refreshChartHistory() {
+    try {
+      const res = await listActivePaneHistory();
+      historyPaneId = res.paneId;
+      historyEntries = res.entries;
+      if (
+        res.entries.length > 0 &&
+        !res.entries.some((entry) => entry.versionId === selectedHistoryId)
+      ) {
+        selectedHistoryId = res.entries[0].versionId;
+      } else if (res.entries.length === 0) {
+        selectedHistoryId = '';
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   async function ensureBackupLoaded() {
     if (backupLoaded) return;
     backupLoaded = true;
@@ -116,7 +142,8 @@
       const [prefs, stats] = await Promise.all([
         loadCloudPrefs(),
         getWorkspaceStats(),
-        refreshSavedPanesCount()
+        refreshSavedPanesCount(),
+        refreshChartHistory()
       ]);
       cloudPrefs = prefs;
       backupStats = stats;
@@ -142,10 +169,40 @@
     flushingCharts = true;
     try {
       await flushAllCharts(2000, 'manual');
-      await refreshSavedPanesCount();
+      await Promise.all([refreshSavedPanesCount(), refreshChartHistory()]);
     } finally {
       flushingCharts = false;
     }
+  }
+
+  async function handleRestoreHistoryVersion() {
+    if (restoringHistory || !historyPaneId || !selectedHistoryId) return;
+    restoringHistory = true;
+    backupNotice = null;
+    try {
+      const ok = await restorePaneHistoryVersion(historyPaneId, selectedHistoryId);
+      if (ok) {
+        backupNotice = { kind: 'ok', text: 'Chart snapshot restored from history.' };
+        await refreshChartHistory();
+      } else {
+        backupNotice = {
+          kind: 'err',
+          text: 'Could not restore that snapshot (is the active chart loaded?).'
+        };
+      }
+    } catch (err) {
+      backupNotice = { kind: 'err', text: String(err) };
+    } finally {
+      restoringHistory = false;
+    }
+  }
+
+  function formatHistoryLabel(entry: ChartHistoryEntry): string {
+    const stamp = formatBackupStamp(new Date(entry.capturedAt).toISOString());
+    const d = `${entry.drawingsCount}d`;
+    const s = `${entry.studiesCount}i`;
+    const sym = entry.symbol ? entry.symbol.split(':').pop() : '';
+    return sym ? `${stamp} · ${d}, ${s} · ${sym}` : `${stamp} · ${d}, ${s}`;
   }
 
   async function refreshBackupStats() {
@@ -1011,6 +1068,46 @@
               </button>
             </div>
           </div>
+
+          <div class="setting-row single">
+            <label class="checkbox-label">
+              <input
+                type="checkbox"
+                checked={persistenceStatus.syncDrawingsAcrossPanes}
+                disabled={!persistenceStatus.enabled}
+                onchange={(e) =>
+                  setCrossPaneSyncEnabled((e.currentTarget as HTMLInputElement).checked)}
+              />
+              <span class="checkbox-box" aria-hidden="true">
+                <svg viewBox="0 0 14 14"><path d="m3 7.2 2.6 2.6L11 4.2" /></svg>
+              </span>
+              <span>Sync drawings across panes on same symbol</span>
+            </label>
+          </div>
+
+          {#if historyEntries.length > 0}
+            <div class="persistence-history-row">
+              <span class="persistence-history-label">Rollback</span>
+              <select
+                class="persistence-history-select"
+                aria-label="Chart snapshot history"
+                bind:value={selectedHistoryId}
+                disabled={!persistenceStatus.enabled || restoringHistory}
+              >
+                {#each historyEntries as entry (entry.versionId)}
+                  <option value={entry.versionId}>{formatHistoryLabel(entry)}</option>
+                {/each}
+              </select>
+              <button
+                class="backup-btn persistence-restore-btn"
+                type="button"
+                disabled={!persistenceStatus.enabled || restoringHistory || !selectedHistoryId}
+                onclick={() => void handleRestoreHistoryVersion()}
+              >
+                {restoringHistory ? 'Restoring…' : 'Restore'}
+              </button>
+            </div>
+          {/if}
         </section>
 
         <section class="settings-section">
@@ -1975,5 +2072,39 @@
     flex-direction: column;
     gap: 2px;
     word-break: break-word;
+  }
+
+  .persistence-history-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  .persistence-history-label {
+    font-size: 12px;
+    color: var(--sm-secondary);
+    flex: 0 0 auto;
+  }
+
+  .persistence-history-select {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--sm-control-border);
+    background: var(--sm-control-bg);
+    color: var(--sm-text);
+    font: inherit;
+    font-size: 11.5px;
+    outline: none;
+  }
+
+  .persistence-restore-btn {
+    flex: 0 0 auto;
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
   }
 </style>

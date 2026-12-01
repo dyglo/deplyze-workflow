@@ -90,6 +90,29 @@ export interface AiPaperEdgeSummary {
   worstSymbol?: { symbol: string; trades: number; winRatePct: number; netPnlUsd: number } | null;
 }
 
+export interface AiUserChartDrawing {
+  id: string;
+  toolLabel: string;
+  title: string;
+  text?: string;
+  visible: boolean;
+  locked: boolean;
+  points: Array<{ time: number | null; price: number | null }>;
+}
+
+export interface AiUserChartIndicator {
+  name: string;
+  paneIndex: number;
+  visible: boolean;
+}
+
+export interface AiUserChartObjects {
+  symbol: string;
+  interval: string;
+  drawings: AiUserChartDrawing[];
+  indicators: AiUserChartIndicator[];
+}
+
 export interface AiWorkspaceSnapshot {
   layoutId?: string;
   activeTabTitle?: string;
@@ -132,6 +155,7 @@ export interface AiWorkspaceSnapshot {
     kind: AiLevelKind;
     label: string;
   }>;
+  userChartObjects?: AiUserChartObjects;
   uncheckedPreTradeRules?: string[];
   savedStrategies?: Array<{
     id: string;

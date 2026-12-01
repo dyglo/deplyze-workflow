@@ -1,7 +1,7 @@
 # Chart Persistence Architecture & Maintenance Reference
 
-> **Status:** Active (Implemented in `0.1.31`, stabilized in `0.1.32` via Option A — Tauri Frame-Injection Capture & Replay Bridge)  
-> **Primary Files:** `src-tauri/src/lib.rs`, `src-tauri/src/workspace.rs`, `src/lib/chart/persistenceStore.ts`, `src/lib/Chart.svelte`, `src/App.svelte`, `src/lib/tabs/tabs.ts`, `src/lib/panels/SettingsModal.svelte`, `scripts/verify-chart-persistence.mjs`
+> **Status:** Active (Implemented in `0.1.31`, stabilized in `0.1.32`–`0.1.33`, hardened with rolling history, fallback replay, Object Tree, cross-pane sync & AI Copilot canonical archive in `0.1.34`)  
+> **Primary Files:** `src-tauri/src/lib.rs`, `src-tauri/src/workspace.rs`, `src/lib/chart/persistenceStore.ts`, `src/lib/chart/ObjectTreeCard.svelte`, `src/lib/Chart.svelte`, `src/lib/panels/TasksPanel.svelte`, `src/lib/panels/SettingsModal.svelte`, `src/lib/ai/actionBus.ts`, `server/src/ai/agent.ts`, `scripts/verify-chart-persistence.mjs`
 
 ---
 
@@ -57,6 +57,22 @@ Previously, toggling Dark/Light theme or editing candle/grid settings in `Settin
 - Live `settings` changes send `deplyze:chart-apply-overrides` → `cwc.applyOverrides(...)` (always stripping `mainSeriesProperties.style` so user chart styles like Heikin Ashi, Bars, or Line are preserved).
 - If the live bridge is unavailable, `Chart.svelte` captures a snapshot first and falls back to `fallbackRemountVersion += 1`.
 
+### Multi-Path Fallback Hydration Chain (`0.1.34+`)
+If a future TradingView bundle update breaks `cw.loadContent(...)`, `restoreSnapshot()` automatically falls through a 3-tier hydration chain without losing saved drawings or indicators:
+1. **Primary (`loadContent`):** `await cw.loadContent(stateToLoad, false)` — restores full chart state (drawings, indicators, chart style, price scale, layout).
+2. **Secondary (`restoreState`):** `await cm.restoreState(stateToLoad, false)` — restores directly through `ChartModel` if `ChartWidget.loadContent` changes.
+3. **Tertiary (`dto+template`):** `await lineToolsSynchronizer.applyDTO(lineToolsDTO)` + `model.applyStudyTemplate(studyTemplate)` — independently restores all drawings and indicator templates from the v2 snapshot even if full-chart serialization breaks.
+
+### Live Object Tree, Cross-Pane Sync & AI Copilot Synergy (`0.1.34+`)
+- **Object Tree (`src/lib/chart/ObjectTreeCard.svelte` inside `TasksPanel.svelte`):** Mirrors TradingView's Object Tree directly inside the Tasks panel (below the Live Pre-Trade Guardrail). Every drawing and indicator on the active chart pane streams in real time via `deplyze:chart-objects-update`, supporting:
+  - Per-object **Hide / Show** (eye icon) and **Lock / Unlock** (padlock icon)
+  - Inline **Rename** (double-click or pencil button — updates `properties().childs().title`)
+  - Click-to-**Select** on the live chart and 1-click **Delete**
+  - Batch **Hide/Show all** and **Lock/Unlock all** drawings
+  - All Object Tree mutations fire TradingView model events and auto-save cleanly across restarts.
+- **Cross-Pane Symbol Drawing Sync (opt-in in Settings → Data & Backup):** When enabled (`syncDrawingsAcrossPanes`), drawing changes on one pane broadcast their serialized `lineToolsDTO` to sibling panes currently displaying the same symbol via `deplyze:chart-sync-drawings` → `lineToolsSynchronizer.applyDTO(...)` without reloading bars or interrupting indicators.
+- **Vendor-Independent Canonical Archive + AI Copilot Synergy:** Every v2 snapshot stores a clean `canonical: { symbol, interval, drawings[], indicators[] }` structure alongside TradingView's raw state. `buildWorkspaceSnapshot()` (`src/lib/ai/actionBus.ts`) attaches `userChartObjects` for the active symbol, and `formatWorkspaceSnapshotForPrompt()` (`server/src/ai/agent.ts`) feeds exact user-drawn shapes, titles/labels, price coordinates/zones, visibility/locked flags, and indicators into AI Copilot prompts (e.g., *"Review my drawn supply zone and trendline on XAUUSD"*).
+
 ### Safety & Lifecycle Guards
 - **Empty-Overwrite Protection (`Chart.svelte`):** Saves are blocked until initial restore finishes (`hasRestored === true`), and an existing non-empty snapshot (`snapshotHasCustomState`) is never overwritten by an empty snapshot unless `hadUserMutationAfterRestore === true`.
 - **Svelte 4 → Svelte 5 Prop-Tracking Guard (`Chart.svelte`):** Because `App.svelte` uses Svelte 4 reactivity and mutates `tabsState` on live `quoteUpdate` ticks, reading raw `$props()` like `paneId` directly inside `Chart.svelte`'s mount `$effect` causes Svelte 5 to tear down and recreate every TradingView iframe every ~2 seconds. Always read `paneId`, `theme`, and `settings` via `untrack(...)` inside the mount `$effect` and rely solely on the memoized `$derived` `optionsKey`.
@@ -88,7 +104,11 @@ Previously, toggling Dark/Light theme or editing candle/grid settings in `Settin
 | `model.model()` | `ChartUndoModel` | Returns inner `ChartModel` (`cm`) |
 | `model.mainSeries()` | `ChartUndoModel` | Returns primary series (`ms`) for `symbol()`, `interval()`, `bars().size()`, `properties().childs().style.value()` |
 | `cw.state({ withData: false, skipLineToolsFromOtherSymbols: false, skipLineTools: false })` | `ChartWidget` | Serializes all panes, drawings (across all symbols), studies + inputs/styles, chart style, price scale, and properties |
-| `await cw.loadContent(stateToLoad, false)` | `ChartWidget` | Hydrates full chart state and auto-lazy-loads required drawing-tool webpack chunks |
+| `cw.loadContent(stateToLoad, false)` | `ChartWidget` | Primary full-state hydration + lazy-loads drawing-tool webpack chunks |
+| `cm.restoreState(stateToLoad, false)` | `ChartModel` | Secondary fallback hydration path if `cw.loadContent` changes |
+| `cw.lineToolsSynchronizer()` (`getDTO` / `applyDTO`) | `ChartWidget` | Tertiary drawing fallback hydration + live cross-pane drawing sync |
+| `model.studyTemplate()` / `model.applyStudyTemplate()` | `ChartUndoModel` | Tertiary indicator fallback capture & hydration |
+| `pane.dataSources()` / `model.selection()` / `model.removeSource()` | `ChartUndoModel` | Powers Object Tree live inspection, selection, visibility, lock, rename, and delete |
 | `cwc.applyTheme(...)` | `ChartWidgetCollection` | Switches dark/light theme in-place without reloading the iframe |
 | `cwc.applyOverrides(...)` | `ChartWidgetCollection` | Applies candle/grid property overrides without reloading |
 | `cm.properties().childs().paneProperties.state()` & `.scalesProperties.state()` | `ChartModel` | Reads active theme background/grid/scale properties when `preserveCurrentTheme: true` is active |
@@ -108,40 +128,57 @@ Previously, toggling Dark/Light theme or editing candle/grid settings in `Settin
 - **Per-pane chart snapshots:**  
   `%APPDATA%\com.deplyze.workflow\workspace\charts\<paneKey>.json`  
   *(where `<paneKey>` is sanitized from `paneId`, e.g. `tab-abc123-slot-0.json`, max 96 ASCII `[A-Za-z0-9_-]` chars)*
+- **Rolling per-pane version history (last 8 non-empty saves):**  
+  `%APPDATA%\com.deplyze.workflow\workspace\charts\.history\<paneKey>\<timestampMs>-<seq>.json`  
+  *(restorable in 1 click from **Settings → Data & Backup → Rollback** via `chart_state_history_list` / `chart_state_history_load`)*
 - **Persistence preference & kill-switch:**  
   `%APPDATA%\com.deplyze.workflow\workspace\chart_persistence_prefs.json`
 - **Fast synchronous UI cache/meta (`localStorage`):**  
   - `deplyzeworkflow-chart-persistence-enabled` (`"true"` | `"false"`)
+  - `deplyzeworkflow-chart-sync-panes` (`"true"` | `"false"`)
   - `deplyzeworkflow-chart-persistence-meta` (`{ lastSavedAt, lastSavedPaneId, lastSavedSummary }`)
 
 ### Upgrade, Cloud Sync & Backup Behavior
 - **NSIS Upgrades (`src-tauri/windows/installer.nsi`):** Upgrading to a newer version overwrites the app binary in place without uninstalling (`PageReinstall`), preserving `%APPDATA%\com.deplyze.workflow\workspace\` completely.
-- **Cloud Auto-Sync & Zip Backup (`src-tauri/src/cloud.rs`):** `ALLOWED_ROOTS = &["notes", "ai", "workspace"]` recursively syncs and zips all subdirectories under `workspace/` (ignoring `*.tmp`), so `workspace/charts/*.json` and `chart_persistence_prefs.json` are automatically backed up and restored.
-- **Atomic Writes (`src-tauri/src/workspace.rs`):** Writes go through `SAVE_LOCK` + `.tmp` + `fs::rename` (`chart_state_load`, `chart_state_save`, `chart_state_delete`, `chart_state_list`).
+- **Cloud Auto-Sync & Zip Backup (`src-tauri/src/cloud.rs`):** `ALLOWED_ROOTS = &["notes", "ai", "workspace"]` recursively syncs and zips all subdirectories under `workspace/` (ignoring `*.tmp`), so `workspace/charts/*.json`, `.history/`, and `chart_persistence_prefs.json` are automatically backed up and restored.
+- **Atomic Writes (`src-tauri/src/workspace.rs`):** Writes go through `SAVE_LOCK` + `.tmp` + `fs::rename` (`chart_state_load`, `chart_state_save`, `chart_state_delete`, `chart_state_list`, `chart_state_history_list`, `chart_state_history_load`).
 
-### Snapshot JSON Schema (`schemaVersion: 1`)
+### Snapshot JSON Schema (`schemaVersion: 2`, backwards-compatible with `v1`)
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "capturedAt": 1796116980000,
   "symbol": "OANDA:XAUUSD",
   "interval": "D",
   "themeName": "dark",
   "chartStyle": 8,
-  "buildTime": "2026-11-27T19:46:09",
+  "hasCustomScale": true,
+  "buildTime": "2026-11-30T20:34:17",
   "drawingsCount": 5,
   "studiesCount": 2,
-  "chartState": {
-    "panes": [
-      { "sources": [ { "type": "MainSeries", "..." : "..." }, { "type": "LineToolTrendLine", "..." : "..." }, { "type": "Study", "..." : "..." } ] }
+  "chartState": { "panes": [], "timeScale": {}, "chartProperties": {}, "version": 3 },
+  "lineToolsDTO": { "sources": [["id", {}]], "groups": [] },
+  "studyTemplate": { "panes": [] },
+  "canonical": {
+    "symbol": "OANDA:XAUUSD",
+    "interval": "D",
+    "drawings": [
+      {
+        "id": "abc123",
+        "type": "LineToolRectangle",
+        "toolLabel": "Rectangle",
+        "title": "H4 Supply Zone",
+        "text": "OB",
+        "symbol": "OANDA:XAUUSD",
+        "visible": true,
+        "locked": false,
+        "color": "#22c55e",
+        "points": [{ "time": 1732924800, "price": 3695.5 }, { "time": 1733011200, "price": 3668.0 }]
+      }
     ],
-    "timeScale": {},
-    "chartProperties": { "paneProperties": {}, "scalesProperties": {} },
-    "sessions": {},
-    "version": 3,
-    "timezone": "Africa/Nairobi",
-    "lineToolsGroups": {},
-    "chartId": "..."
+    "indicators": [
+      { "id": "stu1", "name": "EMA (50, close)", "shortName": "EMA", "paneIndex": 0, "visible": true }
+    ]
   }
 }
 ```

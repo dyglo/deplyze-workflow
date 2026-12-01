@@ -7,7 +7,8 @@
   import type { ThemeMode } from './lib/AppMenu.svelte';
   import {
     flushAllCharts,
-    hydrateChartPersistencePrefs
+    hydrateChartPersistencePrefs,
+    setActiveChartPaneId
   } from './lib/chart/persistenceStore';
   import { normalizeSymbolInput } from './lib/watchlist/store';
   import type { ChartQuote } from './lib/Chart.svelte';
@@ -112,7 +113,9 @@
   ) as ResolvedTheme;
   $: activeGroup = getActiveGroup(tabsState);
   $: activeTab = getActiveTab(tabsState);
-  $: activePaneInterval = getPaneState(activeTab, activeTab.activePane ?? 0).interval || 'D';
+  $: activePaneIndex = activeTab.activePane ?? 0;
+  $: setActiveChartPaneId(`${activeTab.id}-slot-${activePaneIndex}`);
+  $: activePaneInterval = getPaneState(activeTab, activePaneIndex).interval || 'D';
   $: bottomDockVisible = Boolean(paperState?.connected || strategyState?.openStrategyId);
   $: bottomDockMode =
     strategyState?.openStrategyId && (!paperState?.connected || strategyState.activeDockTab === 'strategy')

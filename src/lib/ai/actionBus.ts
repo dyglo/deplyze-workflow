@@ -11,6 +11,7 @@ import {
   type TradingAlert
 } from '../alerts/store';
 import { CHART_LAYOUTS, type LayoutId } from '../chart/layouts';
+import { getCanonicalObjectsForSymbol } from '../chart/persistenceStore';
 import { loadNotes, saveNotes } from '../notes/api';
 import { todayNairobiIso, type Note } from '../notes/types';
 import {
@@ -135,6 +136,35 @@ export async function buildWorkspaceSnapshot(
         label: l.label
       }))
     : [];
+  const rawUserObjects = getCanonicalObjectsForSymbol(activePaneSym);
+  const userChartObjects =
+    rawUserObjects &&
+    (rawUserObjects.drawings.length > 0 || rawUserObjects.indicators.length > 0)
+      ? {
+          symbol: rawUserObjects.symbol || activePaneSym,
+          interval: rawUserObjects.interval || desk?.panes?.[0]?.interval || '',
+          drawings: rawUserObjects.drawings.slice(0, 25).map((d) => ({
+            id: d.id,
+            toolLabel: d.toolLabel,
+            title: d.title,
+            text: d.text ? d.text.slice(0, 140) : undefined,
+            visible: d.visible,
+            locked: d.locked,
+            points: d.points.slice(0, 6).map((pt) => ({
+              time: typeof pt.time === 'number' && Number.isFinite(pt.time) ? pt.time : null,
+              price:
+                typeof pt.price === 'number' && Number.isFinite(pt.price)
+                  ? Number(pt.price.toPrecision(7))
+                  : null
+            }))
+          })),
+          indicators: rawUserObjects.indicators.slice(0, 15).map((ind) => ({
+            name: ind.name,
+            paneIndex: ind.paneIndex,
+            visible: ind.visible
+          }))
+        }
+      : undefined;
 
   const watchlists = (wlState?.groups ?? []).slice(0, 8).map((g) => {
     const syms: string[] = [];
@@ -305,6 +335,7 @@ export async function buildWorkspaceSnapshot(
         : undefined,
     traderMemory,
     activeChartLevels: activeChartLevels.length > 0 ? activeChartLevels : undefined,
+    userChartObjects,
     uncheckedPreTradeRules,
     savedStrategies
   };

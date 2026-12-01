@@ -11,6 +11,8 @@
  *   3. Live theme toggling (dark -> light) updates in place without destroying drawings/studies.
  *   4. Full iframe/page reload starts empty and `deplyze:chart-restore` restores everything cleanly.
  *   5. Remounting in Light theme with `preserveCurrentTheme: true` restores drawings/studies onto #ffffff.
+ *   6. Object Tree actions (`toggleVisible`, `toggleLocked`, `rename`, `delete`) mutate live chart objects.
+ *   7. Multi-path fallback replay (`dto+template`, simulating `cw.loadContent` unavailable) still restores drawings & studies.
  */
 
 import fs from 'node:fs';
@@ -564,13 +566,29 @@ async function run() {
     const captureResp = await evalPage(`window.sendToIframe('deplyze:chart-capture')`);
     assert(!captureResp.error && captureResp.snapshot, `Capture failed: ${captureResp.error}`);
     const snapshot = captureResp.snapshot;
+    assert(snapshot.schemaVersion === 2, `Expected schemaVersion 2, got ${snapshot.schemaVersion}`);
     assert(snapshot.drawingsCount >= 6, `Expected >= 6 drawings, got ${snapshot.drawingsCount}`);
     assert(snapshot.studiesCount === 2, `Expected 2 studies, got ${snapshot.studiesCount}`);
     assert(snapshot.chartStyle === 8, `Expected style 8, got ${snapshot.chartStyle}`);
+    assert(
+      snapshot.canonical &&
+        Array.isArray(snapshot.canonical.drawings) &&
+        snapshot.canonical.drawings.length >= 6 &&
+        Array.isArray(snapshot.canonical.indicators) &&
+        snapshot.canonical.indicators.length === 2,
+      `Canonical archive incomplete: ${JSON.stringify(snapshot.canonical)}`
+    );
+    assert(
+      snapshot.lineToolsDTO &&
+        Array.isArray(snapshot.lineToolsDTO.sources) &&
+        snapshot.lineToolsDTO.sources.length >= 6,
+      'Expected serialized lineToolsDTO sources in v2 snapshot'
+    );
+    assert(!!snapshot.studyTemplate, 'Expected studyTemplate fallback in v2 snapshot');
     recordCheck(
-      'Capture snapshot via postMessage',
+      'Capture v2 snapshot + canonical archive + fallback DTOs',
       true,
-      `${snapshot.drawingsCount} drawings, ${snapshot.studiesCount} studies, ${Buffer.byteLength(JSON.stringify(snapshot), 'utf8')} B`
+      `${snapshot.drawingsCount} drawings, ${snapshot.studiesCount} studies, ${snapshot.canonical.drawings.length} canonical, ${Buffer.byteLength(JSON.stringify(snapshot), 'utf8')} B`
     );
 
     // 4. Symbol & timeframe isolation test
@@ -656,6 +674,82 @@ async function run() {
       `Light background not preserved: ${afterLight.bgColor}`
     );
     recordCheck('Light-theme remount preserveCurrentTheme', true, `bg=${afterLight.bgColor}`);
+
+    // 8. Object Tree live actions (get, toggleVisible, toggleLocked, rename, delete)
+    const treeResp = await evalPage(`window.sendToIframe('deplyze:chart-objects-get')`);
+    assert(treeResp.ok && treeResp.tree && Array.isArray(treeResp.tree.items), 'Failed to fetch Object Tree');
+    const firstDrawing = treeResp.tree.items.find((it) => it.kind === 'drawing');
+    assert(firstDrawing, 'Expected at least 1 drawing in Object Tree');
+    const targetObjId = JSON.stringify(firstDrawing.id);
+
+    const hideResp = await evalPage(
+      `window.sendToIframe('deplyze:chart-object-action', { action: 'toggleVisible', id: ${targetObjId} })`
+    );
+    assert(hideResp.ok, `toggleVisible failed: ${hideResp.error}`);
+    const afterHide = hideResp.tree.items.find((it) => it.id === firstDrawing.id);
+    assert(afterHide && afterHide.visible === false, 'Expected drawing visible === false after toggleVisible');
+
+    const lockResp = await evalPage(
+      `window.sendToIframe('deplyze:chart-object-action', { action: 'toggleLocked', id: ${targetObjId} })`
+    );
+    assert(lockResp.ok, `toggleLocked failed: ${lockResp.error}`);
+    const afterLock = lockResp.tree.items.find((it) => it.id === firstDrawing.id);
+    assert(afterLock && afterLock.locked === true, 'Expected drawing locked === true after toggleLocked');
+
+    const renameResp = await evalPage(
+      `window.sendToIframe('deplyze:chart-object-action', { action: 'rename', id: ${targetObjId}, value: 'H4 Supply Zone' })`
+    );
+    assert(renameResp.ok, `rename failed: ${renameResp.error}`);
+    const afterRename = renameResp.tree.items.find((it) => it.id === firstDrawing.id);
+    assert(
+      afterRename && afterRename.title === 'H4 Supply Zone',
+      `Expected renamed title 'H4 Supply Zone', got ${afterRename?.title}`
+    );
+
+    const beforeDelCount = renameResp.tree.items.filter((it) => it.kind === 'drawing').length;
+    const delResp = await evalPage(
+      `window.sendToIframe('deplyze:chart-object-action', { action: 'delete', id: ${targetObjId} })`
+    );
+    assert(delResp.ok, `delete failed: ${delResp.error}`);
+    const afterDelCount = delResp.tree.items.filter((it) => it.kind === 'drawing').length;
+    assert(
+      afterDelCount === beforeDelCount - 1,
+      `Expected drawing count ${beforeDelCount - 1} after delete, got ${afterDelCount}`
+    );
+    recordCheck(
+      'Object Tree live controls (hide/lock/rename/delete)',
+      true,
+      `renamed to 'H4 Supply Zone', deleted 1 (${beforeDelCount} -> ${afterDelCount})`
+    );
+
+    // 9. Multi-path fallback replay (simulate loadContent/restoreState unavailable -> dto+template)
+    tvSid = null;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/?fallback=1` }, pageSid);
+    await waitBridgeReady(1);
+    await sleep(1200);
+    const dtoOnlySnapshot = JSON.stringify({
+      ...snapshot,
+      chartState: null
+    });
+    const fallbackResp = await evalPage(
+      `window.sendToIframe('deplyze:chart-restore', { snapshot: ${dtoOnlySnapshot} })`
+    );
+    assert(
+      fallbackResp.ok && fallbackResp.restorePath === 'dto+template',
+      `Fallback dto+template restore failed: ${JSON.stringify(fallbackResp)}`
+    );
+    await sleep(3000);
+    const afterFallback = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(
+      afterFallback.visibleDrawingsCount === beforeInspect.visibleDrawingsCount &&
+        afterFallback.studiesCount === 2,
+      `Fallback restore mismatch: drawings=${afterFallback.visibleDrawingsCount}/${beforeInspect.visibleDrawingsCount}, studies=${afterFallback.studiesCount}/2`
+    );
+    recordCheck(
+      'Multi-path fallback replay (dto+template)',
+      true,
+      `path=${fallbackResp.restorePath}, ${afterFallback.visibleDrawingsCount}/${beforeInspect.visibleDrawingsCount} drawings, ${afterFallback.studiesCount}/2 studies`
+    );
 
     console.log(`\nALL ${checks.length} CHECKS PASSED.`);
   } finally {
