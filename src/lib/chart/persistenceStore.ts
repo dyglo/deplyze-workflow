@@ -8,10 +8,21 @@ export interface PersistedChartSnapshot {
   interval: string;
   themeName?: string | null;
   chartStyle?: number | null;
+  hasCustomScale?: boolean;
   buildTime?: string | null;
   drawingsCount: number;
   studiesCount: number;
   chartState: Record<string, unknown>;
+}
+
+export function snapshotHasCustomState(
+  snapshot: PersistedChartSnapshot | null | undefined
+): boolean {
+  if (!snapshot || !snapshot.chartState) return false;
+  if (snapshot.drawingsCount > 0 || snapshot.studiesCount > 0) return true;
+  if (typeof snapshot.chartStyle === 'number' && snapshot.chartStyle !== 1) return true;
+  if (snapshot.hasCustomScale === true) return true;
+  return false;
 }
 
 export type PersistenceHealth = 'working' | 'initializing' | 'disabled' | 'error';
@@ -27,7 +38,6 @@ export interface ChartPersistenceStatus {
   lastError: string | null;
   lastErrorAt: string | null;
   tvBuildTime: string | null;
-  failureBannerDismissed: boolean;
 }
 
 interface PersistencePrefs {
@@ -48,7 +58,7 @@ const LOCAL_SNAPSHOT_PREFIX = 'deplyzeworkflow.chart.';
 
 const memoryCache = new Map<string, PersistedChartSnapshot>();
 const connectedPanes = new Map<string, string | null>();
-const flushers = new Map<string, () => Promise<void>>();
+const flushers = new Map<string, (reason?: string) => Promise<void>>();
 const listeners = new Set<(status: ChartPersistenceStatus) => void>();
 
 function readInitialEnabled(): boolean {
@@ -91,8 +101,7 @@ let status: ChartPersistenceStatus = {
   lastSavedSummary: initialMeta.lastSavedSummary,
   lastError: null,
   lastErrorAt: null,
-  tvBuildTime: null,
-  failureBannerDismissed: false
+  tvBuildTime: null
 };
 
 export function sanitizeChartPaneKey(paneId: string): string {
@@ -198,15 +207,8 @@ export function setChartPersistenceEnabled(enabled: boolean): void {
   });
   setStatus({
     enabled,
-    lastError: enabled ? status.lastError : null,
-    failureBannerDismissed: enabled ? status.failureBannerDismissed : true
+    lastError: enabled ? status.lastError : null
   });
-}
-
-export function dismissPersistenceFailureBanner(): void {
-  if (!status.failureBannerDismissed) {
-    setStatus({ failureBannerDismissed: true });
-  }
 }
 
 export function registerConnectedPane(paneId: string, buildTime?: string | null): void {
@@ -229,8 +231,7 @@ export function recordPersistenceError(message: string): void {
   const clean = (message || 'Unknown persistence error').trim();
   setStatus({
     lastError: clean,
-    lastErrorAt: new Date().toISOString(),
-    failureBannerDismissed: false
+    lastErrorAt: new Date().toISOString()
   });
 }
 
@@ -272,6 +273,7 @@ function parseSnapshot(raw: string): PersistedChartSnapshot | null {
       interval: typeof parsed.interval === 'string' ? parsed.interval : 'D',
       themeName: typeof parsed.themeName === 'string' ? parsed.themeName : null,
       chartStyle: typeof parsed.chartStyle === 'number' ? parsed.chartStyle : null,
+      hasCustomScale: parsed.hasCustomScale === true,
       buildTime: typeof parsed.buildTime === 'string' ? parsed.buildTime : null,
       drawingsCount: typeof parsed.drawingsCount === 'number' ? parsed.drawingsCount : 0,
       studiesCount: typeof parsed.studiesCount === 'number' ? parsed.studiesCount : 0,
@@ -366,8 +368,7 @@ export async function savePaneSnapshot(
     lastSavedPaneId: paneId,
     lastSavedSummary: summary,
     lastError: null,
-    lastErrorAt: null,
-    failureBannerDismissed: false
+    lastErrorAt: null
   });
   void refreshSavedPanesCount();
   return true;
@@ -392,7 +393,10 @@ export async function deletePaneSnapshot(paneId: string): Promise<void> {
   void refreshSavedPanesCount();
 }
 
-export function registerChartFlusher(paneId: string, flusher: () => Promise<void>): () => void {
+export function registerChartFlusher(
+  paneId: string,
+  flusher: (reason?: string) => Promise<void>
+): () => void {
   flushers.set(paneId, flusher);
   return () => {
     if (flushers.get(paneId) === flusher) {
@@ -401,10 +405,10 @@ export function registerChartFlusher(paneId: string, flusher: () => Promise<void
   };
 }
 
-export async function flushAllCharts(timeoutMs = 1500): Promise<void> {
+export async function flushAllCharts(timeoutMs = 1500, reason = 'flush'): Promise<void> {
   if (!status.enabled || flushers.size === 0) return;
   const tasks = Array.from(flushers.values()).map((fn) =>
-    fn().catch(() => {
+    fn(reason).catch(() => {
       // Errors are already recorded via recordPersistenceError
     })
   );

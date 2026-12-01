@@ -141,7 +141,7 @@
     if (flushingCharts) return;
     flushingCharts = true;
     try {
-      await flushAllCharts(2000);
+      await flushAllCharts(2000, 'manual');
       await refreshSavedPanesCount();
     } finally {
       flushingCharts = false;

@@ -6,12 +6,8 @@
   import type { PendingRangeAnalysisRequest } from './lib/ai/types';
   import type { ThemeMode } from './lib/AppMenu.svelte';
   import {
-    dismissPersistenceFailureBanner,
     flushAllCharts,
-    getChartPersistenceStatus,
-    hydrateChartPersistencePrefs,
-    subscribeChartPersistenceStatus,
-    type ChartPersistenceStatus
+    hydrateChartPersistencePrefs
   } from './lib/chart/persistenceStore';
   import { normalizeSymbolInput } from './lib/watchlist/store';
   import type { ChartQuote } from './lib/Chart.svelte';
@@ -91,8 +87,6 @@
   let chartSettings: ChartSettings = loadChartSettings();
   let tabsState: TabsState = loadTabsState();
   let settingsOpen = false;
-  let settingsInitialTab: 'canvas' | 'backup' = 'canvas';
-  let chartPersistenceStatus: ChartPersistenceStatus = getChartPersistenceStatus();
   let closedTabs: WorkspaceTab[] = [];
   let alertToasts: InAppAlertToast[] = [];
   let paperState: PaperLedgerState | null = null;
@@ -116,12 +110,6 @@
   $: theme = (
     themeMode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themeMode
   ) as ResolvedTheme;
-  $: titleBarPersistenceError =
-    chartPersistenceStatus.enabled &&
-    chartPersistenceStatus.health === 'error' &&
-    !chartPersistenceStatus.failureBannerDismissed
-      ? chartPersistenceStatus.lastError
-      : null;
   $: activeGroup = getActiveGroup(tabsState);
   $: activeTab = getActiveTab(tabsState);
   $: activePaneInterval = getPaneState(activeTab, activeTab.activePane ?? 0).interval || 'D';
@@ -141,9 +129,6 @@
     const stopStrategyRunner = startStrategyRunnerMonitor();
     const stopCloudSync = startCloudAutoSync();
 
-    const unsubPersistence = subscribeChartPersistenceStatus((next) => {
-      chartPersistenceStatus = next;
-    });
     void hydrateChartPersistencePrefs();
 
     let closeUnlisten: (() => void) | undefined;
@@ -269,7 +254,6 @@
     return () => {
       closeHookCancelled = true;
       closeUnlisten?.();
-      unsubPersistence();
       stopAlerts();
       stopPaper();
       stopStrategyRunner();
@@ -835,17 +819,8 @@
     {themeMode}
     canReopenTab={closedTabs.length > 0}
     onSelectThemeMode={selectThemeMode}
-    onOpenSettings={() => {
-      settingsInitialTab = 'canvas';
-      settingsOpen = true;
-    }}
+    onOpenSettings={() => (settingsOpen = true)}
     onOpenPaperModal={(mode) => (paperModalMode = mode)}
-    persistenceError={titleBarPersistenceError}
-    onOpenPersistenceSettings={() => {
-      settingsInitialTab = 'backup';
-      settingsOpen = true;
-    }}
-    onDismissPersistenceError={dismissPersistenceFailureBanner}
     groups={tabsState.groups}
     {activeGroup}
     onSelectGroup={selectGroup}
@@ -953,11 +928,7 @@
       activePrice={activeTab.quote?.price}
       activeChangePercent={activeTab.quote?.changePercent}
       {settingsOpen}
-      {settingsInitialTab}
-      onToggleSettings={() => {
-        if (!settingsOpen) settingsInitialTab = 'canvas';
-        settingsOpen = !settingsOpen;
-      }}
+      onToggleSettings={() => (settingsOpen = !settingsOpen)}
       onCloseSettings={() => (settingsOpen = false)}
       onSaveChartSettings={updateChartSettings}
       onSelectLayout={updateLayout}

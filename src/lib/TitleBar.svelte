@@ -21,9 +21,6 @@
   export let onCloseTab: (tabId: string) => void;
   export let onReopenClosedTab: () => void;
   export let onRenameTab: (tabId: string, title: string) => void;
-  export let persistenceError: string | null = null;
-  export let onOpenPersistenceSettings: () => void = () => {};
-  export let onDismissPersistenceError: () => void = () => {};
 
   const window = getCurrentWindow();
 
@@ -64,27 +61,6 @@
   ></div>
 
   <div class="window-controls">
-    {#if persistenceError}
-      <div class="persistence-alert" role="status" title={persistenceError}>
-        <button
-          class="persistence-alert-btn"
-          type="button"
-          on:click={onOpenPersistenceSettings}
-        >
-          <span class="persistence-alert-dot" aria-hidden="true"></span>
-          <span>Chart save failed</span>
-        </button>
-        <button
-          class="persistence-alert-dismiss"
-          type="button"
-          aria-label="Dismiss chart save warning"
-          on:click={onDismissPersistenceError}
-        >
-          ×
-        </button>
-      </div>
-    {/if}
-
     <TradePill {theme} onOpenConnectModal={onOpenPaperModal} />
 
     <AppMenu
@@ -155,65 +131,6 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-  }
-
-  .persistence-alert {
-    height: 22px;
-    margin-right: 6px;
-    padding: 0 4px 0 8px;
-    border-radius: 999px;
-    border: 1px solid rgba(242, 54, 69, 0.35);
-    background: rgba(242, 54, 69, 0.14);
-    color: #ff7b85;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 11px;
-    font-weight: 500;
-  }
-
-  .title-bar.light .persistence-alert {
-    color: #c92534;
-    background: rgba(242, 54, 69, 0.1);
-  }
-
-  .persistence-alert-btn {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0;
-    cursor: pointer;
-  }
-
-  .persistence-alert-btn:hover {
-    text-decoration: underline;
-  }
-
-  .persistence-alert-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #f23645;
-    flex: 0 0 auto;
-  }
-
-  .persistence-alert-dismiss {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    opacity: 0.72;
-    font-size: 13px;
-    line-height: 1;
-    padding: 0 3px;
-    cursor: pointer;
-  }
-
-  .persistence-alert-dismiss:hover {
-    opacity: 1;
   }
 
   .window-button {

@@ -1,7 +1,7 @@
 # Chart Persistence Architecture & Maintenance Reference
 
-> **Status:** Active (Implemented in `0.1.31` via Option A — Tauri Frame-Injection Capture & Replay Bridge)  
-> **Primary Files:** `src-tauri/src/lib.rs`, `src-tauri/src/workspace.rs`, `src/lib/chart/persistenceStore.ts`, `src/lib/Chart.svelte`, `src/App.svelte`, `src/lib/tabs/tabs.ts`, `src/lib/TitleBar.svelte`, `src/lib/panels/SettingsModal.svelte`, `scripts/verify-chart-persistence.mjs`
+> **Status:** Active (Implemented in `0.1.31`, stabilized in `0.1.32` via Option A — Tauri Frame-Injection Capture & Replay Bridge)  
+> **Primary Files:** `src-tauri/src/lib.rs`, `src-tauri/src/workspace.rs`, `src/lib/chart/persistenceStore.ts`, `src/lib/Chart.svelte`, `src/App.svelte`, `src/lib/tabs/tabs.ts`, `src/lib/panels/SettingsModal.svelte`, `scripts/verify-chart-persistence.mjs`
 
 ---
 
@@ -58,7 +58,9 @@ Previously, toggling Dark/Light theme or editing candle/grid settings in `Settin
 - If the live bridge is unavailable, `Chart.svelte` captures a snapshot first and falls back to `fallbackRemountVersion += 1`.
 
 ### Safety & Lifecycle Guards
-- **Empty-Overwrite Protection (`Chart.svelte`):** Saves are blocked until initial restore finishes (`hasRestored === true`), and an existing non-empty snapshot (`drawingsCount > 0 || studiesCount > 0`) is never overwritten by an empty snapshot unless `hadUserMutationAfterRestore === true`.
+- **Empty-Overwrite Protection (`Chart.svelte`):** Saves are blocked until initial restore finishes (`hasRestored === true`), and an existing non-empty snapshot (`snapshotHasCustomState`) is never overwritten by an empty snapshot unless `hadUserMutationAfterRestore === true`.
+- **Svelte 4 → Svelte 5 Prop-Tracking Guard (`Chart.svelte`):** Because `App.svelte` uses Svelte 4 reactivity and mutates `tabsState` on live `quoteUpdate` ticks, reading raw `$props()` like `paneId` directly inside `Chart.svelte`'s mount `$effect` causes Svelte 5 to tear down and recreate every TradingView iframe every ~2 seconds. Always read `paneId`, `theme`, and `settings` via `untrack(...)` inside the mount `$effect` and rely solely on the memoized `$derived` `optionsKey`.
+- **Clean-Chart Skip & Settle Window:** Default/empty snapshots (`drawingsCount === 0 && studiesCount === 0 && chartStyle === 1 && !hasCustomScale`) skip calling `cw.loadContent(...)` on mount so untouched charts never flash a loading spinner, and `TV_CHART_PERSISTENCE_SCRIPT` suppresses post-`loadContent` async hydration events for `3000ms`.
 - **Graceful Shutdown & Navigation Flushes (`App.svelte`, `tabs.ts`):**
   - Tauri `onCloseRequested` intercepts window close, calls `flushAllCharts(1500)`, then closes cleanly.
   - `selectGroup()`, `closeTab()`, and layout shrinks in `updateLayout()` flush active charts via `flushAllCharts(350)` before unmounting panes.
@@ -72,8 +74,8 @@ Previously, toggling Dark/Light theme or editing candle/grid settings in `Settin
 ### Tested TradingView Build (Verified Live)
 - **Script Loader:** `https://s3.tradingview.com/tv.js` (`21,309` bytes)
 - **Widget Host:** `https://s.tradingview.com/widgetembed/` (`89,605` bytes)
-- **Tested `window.BUILD_TIME`:** `2026-11-27T19:46:09`
-- **Observed Production Bundles:** `embed_advanced_chart.003bc3bc9552e68c822c.js`, `23433.51b40f72701f58bbdde6.js`
+- **Tested `window.BUILD_TIME`:** `2026-11-30T20:34:17` (also verified against `2026-11-27T19:46:09`)
+- **Observed Production Bundles:** `embed_advanced_chart.003bc3bc9552e68c822c.js`, `23433.b871c71890bd8ce9f2d8.js` (and prior `23433.51b40f72701f58bbdde6.js`)
 
 ### Exact Internal Symbols Used by `TV_CHART_PERSISTENCE_SCRIPT`
 
@@ -186,8 +188,8 @@ By selecting **Option A**, this persistence bridge uses `initialization_script_f
 ### Step 1 — Confirm TradingView Changed Something
 1. Check **Settings → Data & Backup → Chart Persistence**:
    - Look for `Error` status or `Waiting for chart…` stuck after the chart loads.
-   - Typical symptom: `TradingView chartWidgetCollection not found after 24s` (`GRAPH_UNAVAILABLE`), `ChartWidget.state() method unavailable`, or `ChartWidget.loadContent() method unavailable`.
-   - Also check `lastError` in the title bar's `Chart save failed` indicator.
+   - Typical symptom: `TradingView chartWidgetCollection not found after 30s` (`GRAPH_UNAVAILABLE`), `ChartWidget.state() method unavailable`, or `ChartWidget.loadContent() method unavailable`.
+   - Status and any error details are shown exclusively inside **Settings → Data & Backup**.
 2. Run the repeatable automated verification script from the repo root:
    ```powershell
    npm run verify:chart-persistence

@@ -1,6 +1,6 @@
 [package]
 name = "deplyzeworkflow"
-version = "0.1.31"
+version = "0.1.32"
 description = "DeplyzeWorkflow desktop trading and workflow app"
 authors = ["dyglo"]
 edition = "2021"

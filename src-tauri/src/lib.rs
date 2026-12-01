@@ -332,6 +332,22 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
       try {
         chartStyle = g.ms.properties().childs().style.value();
       } catch (_) {}
+      var hasCustomScale = false;
+      try {
+        var panes = g.model.panes();
+        if (panes && panes[0] && panes[0].defaultPriceScale) {
+          var ps = panes[0].defaultPriceScale();
+          var psProps = ps && ps.properties && ps.properties().childs ? ps.properties().childs() : null;
+          if (psProps) {
+            hasCustomScale = Boolean(
+              (psProps.log && psProps.log.value()) ||
+                (psProps.percentage && psProps.percentage.value()) ||
+                (psProps.isInverted && psProps.isInverted.value()) ||
+                (psProps.autoScale && psProps.autoScale.value() === false)
+            );
+          }
+        }
+      } catch (_) {}
       return {
         schemaVersion: 1,
         capturedAt: Date.now(),
@@ -339,6 +355,7 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
         interval: g.ms.interval(),
         themeName: themeName,
         chartStyle: chartStyle,
+        hasCustomScale: hasCustomScale,
         buildTime: typeof window.BUILD_TIME === 'string' ? window.BUILD_TIME : null,
         drawingsCount: counts.drawingsCount,
         studiesCount: counts.studiesCount,
@@ -408,7 +425,7 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
         if (updated) {
           attachEvents(updated);
         }
-        scheduleClearRestoring(650);
+        scheduleClearRestoring(3000);
         return { ok: true };
       } catch (err) {
         scheduleClearRestoring(200);
@@ -710,16 +727,20 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
         return;
       }
       readyAttempts += 1;
-      if (readyAttempts < 120) {
+      var hasCollection = Boolean(window.chartWidgetCollection);
+      if (readyAttempts < 150) {
         window.setTimeout(waitReady, 200);
-      } else {
+      } else if (hasCollection && readyAttempts < 270) {
+        // Collection exists; hidden/throttled tab or slow symbol is still loading bars.
+        window.setTimeout(waitReady, 1000);
+      } else if (!hasCollection) {
         try {
           window.parent.postMessage(
             {
               type: 'deplyze:chart-bridge-error',
               code: 'GRAPH_UNAVAILABLE',
               message:
-                'TradingView chartWidgetCollection not found after 24s (TradingView may have updated its embed bundle).'
+                'TradingView chartWidgetCollection not found after 30s (TradingView may have updated its embed bundle).'
             },
             '*'
           );

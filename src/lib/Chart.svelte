@@ -65,12 +65,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import {
+    deletePaneSnapshot,
     isChartPersistenceEnabled,
     loadPaneSnapshot,
     recordPersistenceError,
     registerChartFlusher,
     registerConnectedPane,
     savePaneSnapshot,
+    snapshotHasCustomState,
     unregisterConnectedPane,
     type PersistedChartSnapshot
   } from './chart/persistenceStore';
@@ -344,10 +346,10 @@
 
   $effect(() => {
     const root = hostEl;
-    const currentPaneId = paneId;
     void optionsKey;
     if (!root) return;
 
+    const currentPaneId = untrack(() => paneId);
     const currentOptions = untrack(() =>
       buildWidgetOptions(
         containerId,
@@ -370,6 +372,7 @@
     let saveMaxWaitTimer: ReturnType<typeof setTimeout> | undefined;
     let saveInFlight = false;
     let saveQueued = false;
+    let lastSavedFingerprint = '';
     let reqSeq = 0;
     let widgetInstance: TvWidgetInstance | null = null;
 
@@ -437,7 +440,17 @@
       }
     }
 
-    async function captureAndSave(_reason: string): Promise<void> {
+    function computeFingerprint(snap: PersistedChartSnapshot): string {
+      let stateLen = 0;
+      try {
+        stateLen = JSON.stringify(snap.chartState).length;
+      } catch {
+        stateLen = 0;
+      }
+      return `${snap.symbol}|${snap.interval}|${snap.drawingsCount}|${snap.studiesCount}|${snap.chartStyle ?? ''}|${snap.hasCustomScale ? 1 : 0}|${stateLen}`;
+    }
+
+    async function captureAndSave(reason: string): Promise<void> {
       clearSaveTimers();
       if (cancelled || !isChartPersistenceEnabled() || !bridgeReady || !hasRestored) {
         return;
@@ -460,18 +473,36 @@
         }
 
         const snap = resp.snapshot;
-        if (
-          hadExistingNonEmptySnapshot &&
-          !hadUserMutationAfterRestore &&
-          snap.drawingsCount === 0 &&
-          snap.studiesCount === 0
-        ) {
+        const hasCustom = snapshotHasCustomState(snap);
+
+        if (hadExistingNonEmptySnapshot && !hadUserMutationAfterRestore && !hasCustom) {
+          return;
+        }
+
+        // Skip cluttering disk with untouched empty default charts on automatic saves
+        if (!hasCustom && !hadExistingNonEmptySnapshot && reason !== 'manual') {
+          return;
+        }
+
+        // If user deleted all drawings/studies/custom style on a previously saved pane, clear saved file
+        if (!hasCustom && hadExistingNonEmptySnapshot && hadUserMutationAfterRestore && reason !== 'manual') {
+          await deletePaneSnapshot(currentPaneId);
+          hadExistingNonEmptySnapshot = false;
+          lastSavedFingerprint = '';
+          return;
+        }
+
+        const fp = computeFingerprint(snap);
+        if (reason !== 'manual' && fp === lastSavedFingerprint) {
           return;
         }
 
         const savedOk = await savePaneSnapshot(currentPaneId, snap);
-        if (savedOk && (snap.drawingsCount > 0 || snap.studiesCount > 0)) {
-          hadExistingNonEmptySnapshot = true;
+        if (savedOk) {
+          lastSavedFingerprint = fp;
+          if (hasCustom) {
+            hadExistingNonEmptySnapshot = true;
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -504,7 +535,13 @@
         if (!isChartPersistenceEnabled()) return;
         const saved = await loadPaneSnapshot(currentPaneId);
         if (cancelled || !saved || !saved.chartState) return;
-        hadExistingNonEmptySnapshot = saved.drawingsCount > 0 || saved.studiesCount > 0;
+        const hasCustom = snapshotHasCustomState(saved);
+        hadExistingNonEmptySnapshot = hasCustom;
+        if (!hasCustom) {
+          // Avoid unnecessary TradingView loadContent flash on clean/default charts
+          return;
+        }
+        lastSavedFingerprint = computeFingerprint(saved);
         const currentThemeAndSettings = untrack(() => ({
           t: theme,
           s: settings
@@ -531,6 +568,7 @@
         }
       } finally {
         if (!cancelled) {
+          hadUserMutationAfterRestore = false;
           hasRestored = true;
         }
       }
@@ -538,7 +576,9 @@
 
     activeRequestBridge = sendBridgeRequest;
     activeCaptureAndSave = captureAndSave;
-    const unregisterFlusher = registerChartFlusher(currentPaneId, () => captureAndSave('flush'));
+    const unregisterFlusher = registerChartFlusher(currentPaneId, (reason) =>
+      captureAndSave(reason || 'flush')
+    );
 
     function sendQuoteSubscribe() {
       const win = getIframeWindow();
