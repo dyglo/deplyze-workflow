@@ -127,12 +127,21 @@ export function seedTabPanes(
   for (let i = 0; i < count; i++) {
     if (i < keepLimit && existing[i]) {
       next[i] = existing[i];
+    } else if (i >= prevCount && existing[i]) {
+      // Restore previously stashed pane config if growing layout back up
+      next[i] = existing[i];
     } else {
       next[i] = {
         symbol: baseSymbol,
         shortName: baseShort,
         interval: baseInterval
       };
+    }
+  }
+  // Preserve stashed pane configs beyond the shrunk layout count so expanding again restores them
+  for (let j = count; j < MAX_PANE_SLOTS; j++) {
+    if (existing[j]) {
+      next[j] = existing[j];
     }
   }
   return next;
@@ -169,7 +178,7 @@ function normalizePanes(
   if (raw && typeof raw === 'object') {
     for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
       const idx = Number(key);
-      if (!Number.isInteger(idx) || idx < 0 || idx >= maxPanes) continue;
+      if (!Number.isInteger(idx) || idx < 0 || idx >= MAX_PANE_SLOTS) continue;
       if (!val || typeof val !== 'object') continue;
       const obj = val as Partial<ChartPaneState>;
       const sym = typeof obj.symbol === 'string' && obj.symbol.trim() ? obj.symbol.trim() : '';

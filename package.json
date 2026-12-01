@@ -1,7 +1,7 @@
 {
   "name": "deplyzeworkflow",
   "private": true,
-  "version": "0.1.30",
+  "version": "0.1.31",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "check": "svelte-check --tsconfig ./tsconfig.json"
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "verify:chart-persistence": "node scripts/verify-chart-persistence.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.9.0",

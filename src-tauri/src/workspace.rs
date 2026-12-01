@@ -23,6 +23,18 @@ fn validate_key(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_chart_pane_key(pane_key: &str) -> Result<(), String> {
+    if pane_key.is_empty()
+        || pane_key.len() > 96
+        || !pane_key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid chart pane storage key".to_string());
+    }
+    Ok(())
+}
+
 fn workspace_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let base = app
         .path()
@@ -33,25 +45,59 @@ fn workspace_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+fn charts_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = workspace_dir(app)?.join("charts");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create workspace/charts dir: {e}"))?;
+    Ok(dir)
+}
+
+fn load_json_file_locked(dir: &PathBuf, key: &str, label: &str) -> Result<Option<String>, String> {
+    let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(format!("{key}.json"));
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content =
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read {label}/{key}: {e}"))?;
+    if content.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(content))
+}
+
+fn save_json_file_locked(dir: &PathBuf, key: &str, content: &str, label: &str) -> Result<(), String> {
+    let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let target = dir.join(format!("{key}.json"));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{key}.{seq}.tmp"));
+
+    fs::write(&tmp, content)
+        .map_err(|e| format!("Failed to write temp {label}/{key}: {e}"))?;
+
+    if let Err(rename_err) = fs::rename(&tmp, &target) {
+        if target.exists() {
+            let _ = fs::remove_file(&target);
+            if let Err(retry_err) = fs::rename(&tmp, &target) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!(
+                    "Failed to commit {label}/{key}: {retry_err} (initial: {rename_err})"
+                ));
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed to commit {label}/{key}: {rename_err}"));
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn workspace_load_json(app: AppHandle, key: String) -> Result<Option<String>, String> {
     validate_key(&key)?;
     let dir = workspace_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let path = dir.join(format!("{key}.json"));
-        if !path.exists() {
-            return Ok(None);
-        }
-        let content = fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read workspace/{key}: {e}"))?;
-        if content.trim().is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(content))
-    })
-    .await
-    .map_err(|e| format!("Workspace load task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || load_json_file_locked(&dir, &key, "workspace"))
+        .await
+        .map_err(|e| format!("Workspace load task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -63,32 +109,83 @@ pub async fn workspace_save_json(
     validate_key(&key)?;
     let dir = workspace_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        save_json_file_locked(&dir, &key, &content, "workspace")
+    })
+    .await
+    .map_err(|e| format!("Workspace save task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chart_state_load(
+    app: AppHandle,
+    pane_key: String,
+) -> Result<Option<String>, String> {
+    validate_chart_pane_key(&pane_key)?;
+    let dir = charts_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        load_json_file_locked(&dir, &pane_key, "workspace/charts")
+    })
+    .await
+    .map_err(|e| format!("Chart state load task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chart_state_save(
+    app: AppHandle,
+    pane_key: String,
+    content: String,
+) -> Result<(), String> {
+    validate_chart_pane_key(&pane_key)?;
+    let dir = charts_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        save_json_file_locked(&dir, &pane_key, &content, "workspace/charts")
+    })
+    .await
+    .map_err(|e| format!("Chart state save task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chart_state_delete(app: AppHandle, pane_key: String) -> Result<(), String> {
+    validate_chart_pane_key(&pane_key)?;
+    let dir = charts_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
         let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
-        let target = dir.join(format!("{key}.json"));
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!("{key}.{seq}.tmp"));
-
-        fs::write(&tmp, &content)
-            .map_err(|e| format!("Failed to write temp workspace/{key}: {e}"))?;
-
-        if let Err(rename_err) = fs::rename(&tmp, &target) {
-            if target.exists() {
-                let _ = fs::remove_file(&target);
-                if let Err(retry_err) = fs::rename(&tmp, &target) {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(format!(
-                        "Failed to commit workspace/{key}: {retry_err} (initial: {rename_err})"
-                    ));
-                }
-            } else {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!("Failed to commit workspace/{key}: {rename_err}"));
-            }
+        let target = dir.join(format!("{pane_key}.json"));
+        if target.exists() {
+            fs::remove_file(&target)
+                .map_err(|e| format!("Failed to delete workspace/charts/{pane_key}: {e}"))?;
         }
         Ok(())
     })
     .await
-    .map_err(|e| format!("Workspace save task failed: {e}"))?
+    .map_err(|e| format!("Chart state delete task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn chart_state_list(app: AppHandle) -> Result<Vec<String>, String> {
+    let dir = charts_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let mut keys = Vec::new();
+        let entries =
+            fs::read_dir(&dir).map_err(|e| format!("Failed to list workspace/charts: {e}"))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                keys.push(stem.to_string());
+            }
+        }
+        keys.sort();
+        Ok(keys)
+    })
+    .await
+    .map_err(|e| format!("Chart state list task failed: {e}"))?
 }
 
 #[cfg(target_os = "windows")]

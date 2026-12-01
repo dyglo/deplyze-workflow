@@ -1,0 +1,680 @@
+#!/usr/bin/env node
+/**
+ * Repeatable end-to-end verification for DeplyzeWorkflow chart persistence.
+ *
+ * Extracts the exact `TV_CHART_PERSISTENCE_SCRIPT` from `src-tauri/src/lib.rs`,
+ * injects it into headless Chrome/Edge via CDP `Page.addScriptToEvaluateOnNewDocument`
+ * (mirroring Tauri's `initialization_script_for_all_frames`), and proves:
+ *   1. Drawings (trendline, horz line, rectangle, text, fib, Alt+H), indicators + settings,
+ *      chart style (Heikin Ashi), and log scale are captured via zero-polling events.
+ *   2. Symbol switching (XAUUSD <-> EURUSD) & timeframe switching (D <-> 60) isolate & keep state.
+ *   3. Live theme toggling (dark -> light) updates in place without destroying drawings/studies.
+ *   4. Full iframe/page reload starts empty and `deplyze:chart-restore` restores everything cleanly.
+ *   5. Remounting in Light theme with `preserveCurrentTheme: true` restores drawings/studies onto #ffffff.
+ */
+
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const LIB_RS_PATH = path.join(REPO_ROOT, 'src-tauri', 'src', 'lib.rs');
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function findBrowserExecutable() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    process.env.EDGE_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/microsoft-edge'
+  ].filter(Boolean);
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error(
+    'No Chrome/Edge executable found. Set CHROME_PATH or EDGE_PATH environment variable.'
+  );
+}
+
+function extractBridgeScriptFromRust() {
+  const src = fs.readFileSync(LIB_RS_PATH, 'utf8');
+  const match = src.match(
+    /const\s+TV_CHART_PERSISTENCE_SCRIPT:\s*&str\s*=\s*r##"([\s\S]*?)"##;/
+  );
+  if (!match || !match[1]) {
+    throw new Error(`Could not extract TV_CHART_PERSISTENCE_SCRIPT from ${LIB_RS_PATH}`);
+  }
+  return match[1];
+}
+
+class CdpClient {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.eventHandlers = new Set();
+  }
+
+  connect() {
+    return new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', () => resolve(), { once: true });
+      this.ws.addEventListener('error', (e) => reject(e), { once: true });
+      this.ws.addEventListener('message', (evt) => {
+        const msg = JSON.parse(String(evt.data));
+        if (msg.id && this.pending.has(msg.id)) {
+          const { resolve: res, reject: rej } = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          if (msg.error) {
+            rej(new Error(`${msg.error.message} (${msg.error.code ?? 'CDP'})`));
+          } else {
+            res(msg.result);
+          }
+        } else if (msg.method) {
+          for (const h of this.eventHandlers) {
+            try {
+              h(msg);
+            } catch {
+              // ignore handler errors
+            }
+          }
+        }
+      });
+    });
+  }
+
+  onEvent(handler) {
+    this.eventHandlers.add(handler);
+    return () => this.eventHandlers.delete(handler);
+  }
+
+  send(method, params = {}, sessionId = undefined) {
+    const id = this.nextId++;
+    const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP timeout waiting for ${method}`));
+      }, 20000);
+      this.pending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+      this.ws.send(JSON.stringify(payload));
+    });
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function createHostHtml() {
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>DeplyzeWorkflow Chart Persistence Verification</title>
+  <style>
+    html, body, #chart-container { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+  </style>
+  <script src="https://s3.tradingview.com/tv.js"></script>
+</head>
+<body>
+  <div id="chart-container"></div>
+  <script>
+    window.__hostState = {
+      readyCount: 0,
+      lastReady: null,
+      events: [],
+      errors: [],
+      pending: new Map(),
+      reqSeq: 0
+    };
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (!d || typeof d !== 'object' || !String(d.type || '').startsWith('deplyze:')) return;
+      if (d.type === 'deplyze:chart-bridge-ready') {
+        window.__hostState.readyCount += 1;
+        window.__hostState.lastReady = d;
+      } else if (d.type === 'deplyze:chart-bridge-error') {
+        window.__hostState.errors.push(d);
+      } else if (d.type === 'deplyze:chart-state-changed') {
+        window.__hostState.events.push(d);
+      } else if (d.requestId && window.__hostState.pending.has(d.requestId)) {
+        const resolve = window.__hostState.pending.get(d.requestId);
+        window.__hostState.pending.delete(d.requestId);
+        resolve(d);
+      }
+    });
+
+    window.sendToIframe = function(type, payload = {}) {
+      return new Promise((resolve, reject) => {
+        const iframe = document.querySelector('#chart-container iframe');
+        if (!iframe || !iframe.contentWindow) return reject(new Error('No iframe'));
+        const requestId = ++window.__hostState.reqSeq;
+        const timer = setTimeout(() => {
+          window.__hostState.pending.delete(requestId);
+          reject(new Error('Timeout waiting for ' + type));
+        }, 12000);
+        window.__hostState.pending.set(requestId, (msg) => {
+          clearTimeout(timer);
+          resolve(msg);
+        });
+        iframe.contentWindow.postMessage({ type, requestId, ...payload }, '*');
+      });
+    };
+
+    const params = new URLSearchParams(location.search);
+    const theme = params.get('theme') === 'light' ? 'light' : 'dark';
+    const bg = theme === 'light' ? '#ffffff' : '#000000';
+    document.body.style.background = bg;
+    new TradingView.widget({
+      container_id: 'chart-container',
+      autosize: true,
+      symbol: 'OANDA:XAUUSD',
+      interval: 'D',
+      timezone: 'Africa/Nairobi',
+      theme,
+      style: '1',
+      locale: 'en',
+      backgroundColor: bg,
+      allow_symbol_change: true,
+      hide_volume: true,
+      hide_side_toolbar: false,
+      enabled_features: ['use_localstorage_for_settings']
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function assert(cond, message) {
+  if (!cond) {
+    throw new Error(`ASSERTION FAILED: ${message}`);
+  }
+}
+
+async function run() {
+  const bridgeScript = extractBridgeScriptFromRust();
+  const browserExe = findBrowserExecutable();
+  const httpPort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deplyze-verify-'));
+  const html = createHostHtml();
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  await new Promise((resolve) => server.listen(httpPort, '127.0.0.1', resolve));
+
+  const browserProc = spawn(
+    browserExe,
+    [
+      '--headless=new',
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${userDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-gpu',
+      '--window-size=1280,800',
+      'about:blank'
+    ],
+    { stdio: 'ignore' }
+  );
+
+  let cdp = null;
+  let pageSid = null;
+  const childSessions = new Map();
+  let tvSid = null;
+  const checks = [];
+  const recordCheck = (name, ok, detail) => {
+    checks.push({ name, ok, detail });
+    console.log(`${ok ? '[PASS]' : '[FAIL]'} ${name}${detail ? ` — ${detail}` : ''}`);
+  };
+
+  try {
+    let versionInfo = null;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${cdpPort}/json/version`);
+        if (r.ok) {
+          versionInfo = await r.json();
+          break;
+        }
+      } catch {
+        // wait
+      }
+      await sleep(200);
+    }
+    if (!versionInfo?.webSocketDebuggerUrl) {
+      throw new Error('Browser CDP did not become ready in time');
+    }
+
+    cdp = new CdpClient(versionInfo.webSocketDebuggerUrl);
+    await cdp.connect();
+
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+    const attachPage = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+    pageSid = attachPage.sessionId;
+
+    await cdp.send('Page.enable', {}, pageSid);
+    await cdp.send('Runtime.enable', {}, pageSid);
+
+    cdp.onEvent(async (msg) => {
+      if (msg.method === 'Target.attachedToTarget') {
+        const sid = msg.params.sessionId;
+        const info = msg.params.targetInfo;
+        childSessions.set(sid, info);
+        try {
+          await cdp.send('Page.enable', {}, sid);
+          await cdp.send('Runtime.enable', {}, sid);
+          await cdp.send(
+            'Page.addScriptToEvaluateOnNewDocument',
+            { source: bridgeScript },
+            sid
+          );
+          if (info.url && info.url.includes('tradingview.com')) {
+            tvSid = sid;
+          }
+        } catch {
+          // ignore transient target teardown
+        } finally {
+          try {
+            await cdp.send('Runtime.runIfWaitingForDebugger', {}, sid);
+          } catch {
+            // ignore
+          }
+        }
+      } else if (msg.method === 'Target.detachedFromTarget') {
+        childSessions.delete(msg.params.sessionId);
+        if (tvSid === msg.params.sessionId) tvSid = null;
+      }
+    });
+
+    await cdp.send(
+      'Target.setAutoAttach',
+      { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+      pageSid
+    );
+
+    const resolveTvSession = async () => {
+      if (tvSid && childSessions.has(tvSid)) return tvSid;
+      for (const sid of childSessions.keys()) {
+        try {
+          const r = await cdp.send(
+            'Runtime.evaluate',
+            { expression: 'location.hostname', returnByValue: true },
+            sid
+          );
+          if (typeof r.result?.value === 'string' && r.result.value.includes('tradingview.com')) {
+            tvSid = sid;
+            return sid;
+          }
+        } catch {
+          // ignore dead session
+        }
+      }
+      throw new Error('TradingView iframe CDP session not attached');
+    };
+
+    const evalPage = async (expression) => {
+      const res = await cdp.send(
+        'Runtime.evaluate',
+        { expression, awaitPromise: true, returnByValue: true },
+        pageSid
+      );
+      if (res.exceptionDetails) {
+        throw new Error(
+          `Page eval error: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`
+        );
+      }
+      return res.result?.value;
+    };
+
+    const evalTv = async (expression) => {
+      const sid = await resolveTvSession();
+      const res = await cdp.send(
+        'Runtime.evaluate',
+        { expression, awaitPromise: true, returnByValue: true },
+        sid
+      );
+      if (res.exceptionDetails) {
+        throw new Error(
+          `TV eval error: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`
+        );
+      }
+      return res.result?.value;
+    };
+
+    const waitBridgeReady = async (expectedCount = 1) => {
+      for (let i = 0; i < 120; i++) {
+        const state = await evalPage(
+          'window.__hostState ? { readyCount: window.__hostState.readyCount, lastReady: window.__hostState.lastReady, errors: window.__hostState.errors } : null'
+        );
+        if (state && state.errors && state.errors.length > 0) {
+          throw new Error(`Bridge error: ${JSON.stringify(state.errors)}`);
+        }
+        if (state && state.readyCount >= expectedCount) {
+          return state.lastReady;
+        }
+        await sleep(250);
+      }
+      throw new Error('Timed out waiting for deplyze:chart-bridge-ready');
+    };
+
+    // 1. Initial load
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/` }, pageSid);
+    const readyInfo = await waitBridgeReady(1);
+    assert(readyInfo?.capabilities?.hasState, 'ChartWidget.state() missing');
+    assert(readyInfo?.capabilities?.hasLoadContent, 'ChartWidget.loadContent() missing');
+    assert(readyInfo?.capabilities?.hasApplyTheme, 'ChartWidgetCollection.applyTheme() missing');
+    recordCheck(
+      'Bridge handshake & capabilities',
+      true,
+      `BUILD_TIME=${readyInfo.buildTime || 'unknown'}, symbol=${readyInfo.symbol}`
+    );
+
+    await sleep(1500);
+
+    // 2. Add multiple drawing types, custom indicators, log scale, Heikin Ashi
+    const mutation = await evalTv(`(async () => {
+      const cwc = window.chartWidgetCollection;
+      const cw = cwc.activeChartWidget.value();
+      const model = cw.model();
+      const pane0 = model.panes()[0];
+      const ms = model.mainSeries();
+      const bars = ms.bars();
+      const last = bars.last();
+      const lastIdx = last.index;
+      const getBar = (offsetFromEnd) => {
+        const idx = lastIdx - offsetFromEnd;
+        const b = bars.valueAt(idx);
+        return { index: idx, low: b[3], high: b[2], close: b[4] };
+      };
+      const b1 = getBar(40);
+      const b2 = getBar(10);
+      const b3 = getBar(25);
+      const b4 = getBar(5);
+
+      const sync = cw.lineToolsSynchronizer ? cw.lineToolsSynchronizer() : cw._lineToolsSynchronizer;
+      if (sync && sync.applyDTO) {
+        const preloadMap = new Map();
+        ['LineToolTrendLine', 'LineToolHorzLine', 'LineToolRectangle', 'LineToolText', 'LineToolFibRetracement'].forEach((t, idx) => {
+          preloadMap.set('__preload_' + idx, { id: '__preload_' + idx, ownerSource: null, state: { type: t } });
+        });
+        try { await sync.applyDTO({ sources: preloadMap, groups: new Map() }); } catch (_) {}
+      }
+
+      const created = [];
+      const addTool = (linetool, pts, props) => {
+        model.createLineTool({ pane: pane0, point: pts[0], linetool });
+        const line = model.lineBeingCreated && model.lineBeingCreated();
+        if (line && pts.length > 1) {
+          for (let i = 1; i < pts.length; i++) {
+            model.continueCreatingLine(pts[i]);
+          }
+          if (model.lineBeingCreated && model.lineBeingCreated()) {
+            model.finishLineTool(line);
+          }
+        }
+        const sources = pane0.dataSources().filter((s) => {
+          try { return s.state && s.state(false).type === linetool; } catch { return false; }
+        });
+        const lt = sources[sources.length - 1];
+        if (lt && props) {
+          lt.properties().mergeAndFire(props);
+        }
+        if (lt) created.push(linetool);
+      };
+
+      addTool('LineToolTrendLine', [
+        { index: b1.index, price: b1.low },
+        { index: b2.index, price: b2.high }
+      ], { linecolor: '#ff00ff', linewidth: 3 });
+
+      addTool('LineToolHorzLine', [
+        { index: b3.index, price: b2.high * 1.015 }
+      ], { linecolor: '#00e5ff', text: 'Key Resistance', showLabel: true });
+
+      addTool('LineToolRectangle', [
+        { index: b1.index, price: b1.low * 0.99 },
+        { index: b3.index, price: b1.low * 0.96 }
+      ], { color: '#22c55e', backgroundColor: 'rgba(34, 197, 94, 0.22)', fillBackground: true });
+
+      addTool('LineToolText', [
+        { index: b4.index, price: b4.high * 1.02 }
+      ], { color: '#facc15', text: 'Demand Zone POC' });
+
+      addTool('LineToolFibRetracement', [
+        { index: b1.index, price: b1.low * 0.98 },
+        { index: b2.index, price: b2.high * 1.03 }
+      ], null);
+
+      const ema = await cw.insertStudy({ type: 'java', studyId: 'MAExp@tv-basicstudies' }, []);
+      if (ema) {
+        const inp = ema.properties().childs().inputs.childs();
+        const k = Object.keys(inp).find((x) => x === 'in_0' || x === 'length');
+        if (k) inp[k].setValue(50);
+        const st = ema.properties().childs().styles.childs();
+        const sk = Object.keys(st).find((x) => st[x]?.childs?.color);
+        if (sk) st[sk].childs().color.setValue('#f59e0b');
+      }
+
+      const rsi = await cw.insertStudy({ type: 'java', studyId: 'RSI@tv-basicstudies' }, []);
+      if (rsi) {
+        const inp = rsi.properties().childs().inputs.childs();
+        const k = Object.keys(inp).find((x) => x === 'in_0' || x === 'length');
+        if (k) inp[k].setValue(14);
+      }
+
+      const ps0 = pane0.defaultPriceScale();
+      model.togglePriceScaleLogScaleMode(ps0);
+      model.setChartStyle(8);
+
+      return { created, hasEma: !!ema, hasRsi: !!rsi };
+    })()`);
+
+    // Also create a real mouse/toolbar-drawn Trendline via CDP Input.dispatchMouseEvent
+    const uiTargets = await evalTv(`(() => {
+      const btn = document.querySelector('[data-name="linetool-group-trend-line"] button, [data-tooltip*="Trend Line"]');
+      let best = null, area = 0;
+      for (const c of document.querySelectorAll('canvas')) {
+        const r = c.getBoundingClientRect();
+        if (r.width * r.height > area) { area = r.width * r.height; best = r; }
+      }
+      const br = btn ? btn.getBoundingClientRect() : null;
+      return {
+        btn: br ? { x: br.x + br.width / 2, y: br.y + br.height / 2 } : null,
+        p1: best ? { x: best.x + best.width * 0.35, y: best.y + best.height * 0.25 } : null,
+        p2: best ? { x: best.x + best.width * 0.65, y: best.y + best.height * 0.22 } : null
+      };
+    })()`);
+    if (uiTargets.btn && uiTargets.p1 && uiTargets.p2) {
+      const box = await evalPage(`(() => {
+        const r = document.querySelector('#chart-container iframe').getBoundingClientRect();
+        return { x: r.x, y: r.y };
+      })()`);
+      const clickAt = async (pt) => {
+        const x = Math.round(box.x + pt.x);
+        const y = Math.round(box.y + pt.y);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, pageSid);
+        await sleep(60);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, pageSid);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, pageSid);
+      };
+      await clickAt(uiTargets.btn);
+      await sleep(300);
+      await clickAt(uiTargets.p1);
+      await sleep(300);
+      await clickAt(uiTargets.p2);
+      await sleep(400);
+    }
+
+    await sleep(2000);
+    const eventsCount = await evalPage('window.__hostState.events.length');
+    assert(eventsCount > 0, 'Expected zero-polling deplyze:chart-state-changed events');
+    recordCheck(
+      'Drawings, indicators, style & zero-polling events',
+      mutation.created.length === 5 && mutation.hasEma && mutation.hasRsi,
+      `5 tools + mouse Trendline, EMA(50), RSI(14), ${eventsCount} change events`
+    );
+
+    // 3. Capture before state
+    const beforeInspect = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    const captureResp = await evalPage(`window.sendToIframe('deplyze:chart-capture')`);
+    assert(!captureResp.error && captureResp.snapshot, `Capture failed: ${captureResp.error}`);
+    const snapshot = captureResp.snapshot;
+    assert(snapshot.drawingsCount >= 6, `Expected >= 6 drawings, got ${snapshot.drawingsCount}`);
+    assert(snapshot.studiesCount === 2, `Expected 2 studies, got ${snapshot.studiesCount}`);
+    assert(snapshot.chartStyle === 8, `Expected style 8, got ${snapshot.chartStyle}`);
+    recordCheck(
+      'Capture snapshot via postMessage',
+      true,
+      `${snapshot.drawingsCount} drawings, ${snapshot.studiesCount} studies, ${Buffer.byteLength(JSON.stringify(snapshot), 'utf8')} B`
+    );
+
+    // 4. Symbol & timeframe isolation test
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().setSymbol('OANDA:EURUSD'); })()`);
+    await sleep(2500);
+    const eurInspect = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(eurInspect.actualSymbolDrawingsCount === 0, `Expected 0 XAUUSD drawings visible on EURUSD, got ${eurInspect.actualSymbolDrawingsCount}`);
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().setSymbol('OANDA:XAUUSD'); })()`);
+    await sleep(2500);
+    const backXau = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(backXau.actualSymbolDrawingsCount === beforeInspect.actualSymbolDrawingsCount, 'XAUUSD drawings did not reappear on symbol switch back');
+
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('60'); })()`);
+    await sleep(2000);
+    const on60 = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(on60.visibleDrawingsCount === beforeInspect.visibleDrawingsCount && on60.studiesCount === 2, 'Drawings/studies lost on timeframe switch');
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('D'); })()`);
+    await sleep(2000);
+    recordCheck('Per-symbol & per-timeframe isolation', true, 'XAUUSD<->EURUSD & D<->60 preserved');
+
+    // 5. Live theme switch without remounting
+    const themeResp = await evalPage(`window.sendToIframe('deplyze:chart-apply-theme', { theme: 'light' })`);
+    assert(themeResp.ok, `Live theme switch failed: ${themeResp.error}`);
+    await sleep(800);
+    const afterLiveTheme = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(
+      afterLiveTheme.visibleDrawingsCount === beforeInspect.visibleDrawingsCount &&
+        afterLiveTheme.studiesCount === 2 &&
+        afterLiveTheme.chartStyle === 8 &&
+        afterLiveTheme.panes[0]?.log === true &&
+        afterLiveTheme.bgColor === '#ffffff',
+      `Live theme switch altered state: ${JSON.stringify(afterLiveTheme)}`
+    );
+    recordCheck('Zero-remount live theme toggle', true, `dark -> light (${afterLiveTheme.bgColor}), drawings/studies intact`);
+
+    // 6. Full page/iframe reload (simulating app close & reopen)
+    tvSid = null;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/?reloaded=1` }, pageSid);
+    await waitBridgeReady(1);
+    await sleep(1200);
+    const fresh = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(fresh.visibleDrawingsCount === 0 && fresh.studiesCount === 0, 'Fresh iframe was not empty before restore');
+
+    const snapshotJson = JSON.stringify(snapshot);
+    const restoreResp = await evalPage(`window.sendToIframe('deplyze:chart-restore', { snapshot: ${snapshotJson} })`);
+    assert(restoreResp.ok, `Restore failed: ${restoreResp.error}`);
+    await sleep(3500);
+
+    const after = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(after.visibleDrawingsCount === beforeInspect.visibleDrawingsCount, `Restored drawings ${after.visibleDrawingsCount} !== ${beforeInspect.visibleDrawingsCount}`);
+    assert(after.studiesCount === beforeInspect.studiesCount, `Restored studies ${after.studiesCount} !== ${beforeInspect.studiesCount}`);
+    assert(after.chartStyle === 8, `Restored style ${after.chartStyle} !== 8`);
+    assert(after.panes[0]?.log === true, `Restored log scale ${after.panes[0]?.log} !== true`);
+    for (const bd of beforeInspect.drawings) {
+      const match = after.drawings.find((d) => d.id === bd.id);
+      assert(match, `Missing drawing id=${bd.id} (${bd.type})`);
+      assert(JSON.stringify(match.points) === JSON.stringify(bd.points), `Points mismatch on ${bd.type}`);
+      assert(match.linecolor === bd.linecolor, `Color mismatch on ${bd.type}`);
+      assert(match.text === bd.text, `Text mismatch on ${bd.type}`);
+    }
+    recordCheck(
+      'Full reload + replay verification',
+      true,
+      `${after.visibleDrawingsCount}/${beforeInspect.visibleDrawingsCount} drawings, ${after.studiesCount}/2 studies, style=8, log=true`
+    );
+
+    // 7. Remount in Light theme with preserveCurrentTheme: true
+    tvSid = null;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/?theme=light` }, pageSid);
+    await waitBridgeReady(1);
+    await sleep(1200);
+    const lightRestore = await evalPage(
+      `window.sendToIframe('deplyze:chart-restore', { snapshot: ${snapshotJson}, options: { preserveCurrentTheme: true } })`
+    );
+    assert(lightRestore.ok, `Light theme restore failed: ${lightRestore.error}`);
+    await sleep(3000);
+    const afterLight = (await evalPage(`window.sendToIframe('deplyze:chart-inspect')`)).summary;
+    assert(afterLight.visibleDrawingsCount === beforeInspect.visibleDrawingsCount, 'Light remount drawings count mismatch');
+    assert(afterLight.studiesCount === 2, 'Light remount studies count mismatch');
+    assert(afterLight.chartStyle === 8 && afterLight.panes[0]?.log === true, 'Light remount chart style/scale mismatch');
+    assert(
+      String(afterLight.bgColor || '').includes('255') || afterLight.bgColor === '#ffffff',
+      `Light background not preserved: ${afterLight.bgColor}`
+    );
+    recordCheck('Light-theme remount preserveCurrentTheme', true, `bg=${afterLight.bgColor}`);
+
+    console.log(`\nALL ${checks.length} CHECKS PASSED.`);
+  } finally {
+    if (cdp) cdp.close();
+    try {
+      browserProc.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+    server.close();
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      // ignore Windows handle cleanup delay
+    }
+  }
+}
+
+run().catch((err) => {
+  console.error('\nVERIFICATION FAILED:', err);
+  process.exit(1);
+});

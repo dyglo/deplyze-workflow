@@ -47,6 +47,7 @@
     activePrice?: number;
     activeChangePercent?: number;
     settingsOpen: boolean;
+    settingsInitialTab?: 'canvas' | 'backup';
     onToggleSettings: () => void;
     onCloseSettings: () => void;
     onSaveChartSettings: (next: ChartSettings) => void;
@@ -83,6 +84,7 @@
     activePrice = undefined,
     activeChangePercent = undefined,
     settingsOpen,
+    settingsInitialTab = 'canvas',
     onToggleSettings,
     onCloseSettings,
     onSaveChartSettings,
@@ -490,6 +492,7 @@
   <SettingsModal
     {theme}
     settings={chartSettings}
+    initialTab={settingsInitialTab}
     onSave={onSaveChartSettings}
     onClose={onCloseSettings}
   />

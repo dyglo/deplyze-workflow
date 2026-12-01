@@ -1,8 +1,18 @@
 <script lang="ts">
+  import { isTauri } from '@tauri-apps/api/core';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onMount } from 'svelte';
   import type { AgentHostCallbacks, ChartDeskPatch } from './lib/ai/actionBus';
   import type { PendingRangeAnalysisRequest } from './lib/ai/types';
   import type { ThemeMode } from './lib/AppMenu.svelte';
+  import {
+    dismissPersistenceFailureBanner,
+    flushAllCharts,
+    getChartPersistenceStatus,
+    hydrateChartPersistencePrefs,
+    subscribeChartPersistenceStatus,
+    type ChartPersistenceStatus
+  } from './lib/chart/persistenceStore';
   import { normalizeSymbolInput } from './lib/watchlist/store';
   import type { ChartQuote } from './lib/Chart.svelte';
   import ChartGrid from './lib/ChartGrid.svelte';
@@ -81,6 +91,8 @@
   let chartSettings: ChartSettings = loadChartSettings();
   let tabsState: TabsState = loadTabsState();
   let settingsOpen = false;
+  let settingsInitialTab: 'canvas' | 'backup' = 'canvas';
+  let chartPersistenceStatus: ChartPersistenceStatus = getChartPersistenceStatus();
   let closedTabs: WorkspaceTab[] = [];
   let alertToasts: InAppAlertToast[] = [];
   let paperState: PaperLedgerState | null = null;
@@ -104,6 +116,12 @@
   $: theme = (
     themeMode === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themeMode
   ) as ResolvedTheme;
+  $: titleBarPersistenceError =
+    chartPersistenceStatus.enabled &&
+    chartPersistenceStatus.health === 'error' &&
+    !chartPersistenceStatus.failureBannerDismissed
+      ? chartPersistenceStatus.lastError
+      : null;
   $: activeGroup = getActiveGroup(tabsState);
   $: activeTab = getActiveTab(tabsState);
   $: activePaneInterval = getPaneState(activeTab, activeTab.activePane ?? 0).interval || 'D';
@@ -122,6 +140,42 @@
     const stopPaper = startPaperMonitor();
     const stopStrategyRunner = startStrategyRunnerMonitor();
     const stopCloudSync = startCloudAutoSync();
+
+    const unsubPersistence = subscribeChartPersistenceStatus((next) => {
+      chartPersistenceStatus = next;
+    });
+    void hydrateChartPersistencePrefs();
+
+    let closeUnlisten: (() => void) | undefined;
+    let closeHookCancelled = false;
+    if (isTauri()) {
+      const appWindow = getCurrentWindow();
+      let allowClose = false;
+      let closeFlushInFlight = false;
+      void appWindow
+        .onCloseRequested(async (event) => {
+          if (allowClose) return;
+          event.preventDefault();
+          if (closeFlushInFlight) return;
+          closeFlushInFlight = true;
+          try {
+            await flushAllCharts(1500);
+          } finally {
+            allowClose = true;
+            await appWindow.close();
+          }
+        })
+        .then((unlisten) => {
+          if (closeHookCancelled) {
+            unlisten();
+          } else {
+            closeUnlisten = unlisten;
+          }
+        })
+        .catch(() => {
+          // ignore if window close listener unavailable outside Tauri runtime
+        });
+    }
 
     const unsubPaper = subscribePaper((s) => {
       paperState = s;
@@ -213,6 +267,9 @@
     }
 
     return () => {
+      closeHookCancelled = true;
+      closeUnlisten?.();
+      unsubPersistence();
       stopAlerts();
       stopPaper();
       stopStrategyRunner();
@@ -254,40 +311,55 @@
   function updateLayout(next: LayoutId) {
     saveLayoutId(next);
     const nextCount = getLayoutById(next).count;
-    commitTabs({
-      ...tabsState,
-      groups: tabsState.groups.map((g) =>
-        g.id !== activeGroup.id
-          ? g
-          : {
-              ...g,
-              tabs: g.tabs.map((t) => {
-                if (t.id !== activeTab.id) return t;
-                const seeded = seedTabPanes(t, next);
-                const curActive = t.activePane ?? 0;
-                const nextActivePane = curActive < nextCount ? curActive : 0;
-                const activePaneState = seeded[nextActivePane] ?? getPaneState(t, nextActivePane);
-                const cachedQuote = paneQuotesByTab[t.id]?.[nextActivePane];
-                return {
-                  ...t,
-                  layoutId: next,
-                  panes: seeded,
-                  activePane: nextActivePane,
-                  symbol: activePaneState.symbol,
-                  title: activePaneState.shortName || extractShortSymbol(activePaneState.symbol),
-                  quote: cachedQuote
-                    ? { price: cachedQuote.price, changePercent: cachedQuote.changePercent }
-                    : t.quote
-                };
-              })
-            }
-      )
-    });
+    const prevCount = getLayoutById(activeTab.layoutId).count;
+    const targetGroupId = activeGroup.id;
+    const targetTabId = activeTab.id;
+
+    const applyLayoutCommit = () => {
+      commitTabs({
+        ...tabsState,
+        groups: tabsState.groups.map((g) =>
+          g.id !== targetGroupId
+            ? g
+            : {
+                ...g,
+                tabs: g.tabs.map((t) => {
+                  if (t.id !== targetTabId) return t;
+                  const seeded = seedTabPanes(t, next);
+                  const curActive = t.activePane ?? 0;
+                  const nextActivePane = curActive < nextCount ? curActive : 0;
+                  const activePaneState = seeded[nextActivePane] ?? getPaneState(t, nextActivePane);
+                  const cachedQuote = paneQuotesByTab[t.id]?.[nextActivePane];
+                  return {
+                    ...t,
+                    layoutId: next,
+                    panes: seeded,
+                    activePane: nextActivePane,
+                    symbol: activePaneState.symbol,
+                    title: activePaneState.shortName || extractShortSymbol(activePaneState.symbol),
+                    quote: cachedQuote
+                      ? { price: cachedQuote.price, changePercent: cachedQuote.changePercent }
+                      : t.quote
+                  };
+                })
+              }
+        )
+      });
+    };
+
+    if (nextCount < prevCount) {
+      void flushAllCharts(350).then(applyLayoutCommit, applyLayoutCommit);
+    } else {
+      applyLayoutCommit();
+    }
   }
 
   function selectGroup(groupId: string) {
     if (tabsState.activeGroupId === groupId) return;
-    commitTabs({ ...tabsState, activeGroupId: groupId });
+    const switchGroup = () => {
+      commitTabs({ ...tabsState, activeGroupId: groupId });
+    };
+    void flushAllCharts(350).then(switchGroup, switchGroup);
   }
 
   function createGroup(name: string) {
@@ -346,26 +418,36 @@
     if (activeGroup.tabs.length <= 1) return;
     const idx = activeGroup.tabs.findIndex((t) => t.id === tabId);
     if (idx === -1) return;
-    const closing = activeGroup.tabs[idx];
-    closedTabs = [...closedTabs.slice(-9), closing];
-    const nextTabs = activeGroup.tabs.filter((t) => t.id !== tabId);
-    const nextActive =
-      activeGroup.activeTabId === tabId
-        ? nextTabs[Math.min(idx, nextTabs.length - 1)].id
-        : activeGroup.activeTabId;
-    commitTabs({
-      ...tabsState,
-      groups: tabsState.groups.map((g) =>
-        g.id === activeGroup.id ? { ...g, tabs: nextTabs, activeTabId: nextActive } : g
-      )
-    });
+    const targetGroupId = activeGroup.id;
+    const finishClose = () => {
+      const group = tabsState.groups.find((g) => g.id === targetGroupId);
+      if (!group || group.tabs.length <= 1) return;
+      const closeIdx = group.tabs.findIndex((t) => t.id === tabId);
+      if (closeIdx === -1) return;
+      const closing = group.tabs[closeIdx];
+      closedTabs = [...closedTabs.slice(-9), closing];
+      const nextTabs = group.tabs.filter((t) => t.id !== tabId);
+      const nextActive =
+        group.activeTabId === tabId
+          ? nextTabs[Math.min(closeIdx, nextTabs.length - 1)].id
+          : group.activeTabId;
+      commitTabs({
+        ...tabsState,
+        groups: tabsState.groups.map((g) =>
+          g.id === targetGroupId ? { ...g, tabs: nextTabs, activeTabId: nextActive } : g
+        )
+      });
+    };
+    void flushAllCharts(350).then(finishClose, finishClose);
   }
 
   function reopenClosedTab() {
     if (closedTabs.length === 0) return;
     const last = closedTabs[closedTabs.length - 1];
     closedTabs = closedTabs.slice(0, -1);
+    const idAlreadyUsed = tabsState.groups.some((g) => g.tabs.some((t) => t.id === last.id));
     const restored = createTab({
+      ...(idAlreadyUsed ? {} : { id: last.id }),
       title: last.title,
       symbol: last.symbol,
       layoutId: last.layoutId,
@@ -753,8 +835,17 @@
     {themeMode}
     canReopenTab={closedTabs.length > 0}
     onSelectThemeMode={selectThemeMode}
-    onOpenSettings={() => (settingsOpen = true)}
+    onOpenSettings={() => {
+      settingsInitialTab = 'canvas';
+      settingsOpen = true;
+    }}
     onOpenPaperModal={(mode) => (paperModalMode = mode)}
+    persistenceError={titleBarPersistenceError}
+    onOpenPersistenceSettings={() => {
+      settingsInitialTab = 'backup';
+      settingsOpen = true;
+    }}
+    onDismissPersistenceError={dismissPersistenceFailureBanner}
     groups={tabsState.groups}
     {activeGroup}
     onSelectGroup={selectGroup}
@@ -862,7 +953,11 @@
       activePrice={activeTab.quote?.price}
       activeChangePercent={activeTab.quote?.changePercent}
       {settingsOpen}
-      onToggleSettings={() => (settingsOpen = !settingsOpen)}
+      {settingsInitialTab}
+      onToggleSettings={() => {
+        if (!settingsOpen) settingsInitialTab = 'canvas';
+        settingsOpen = !settingsOpen;
+      }}
       onCloseSettings={() => (settingsOpen = false)}
       onSaveChartSettings={updateChartSettings}
       onSelectLayout={updateLayout}

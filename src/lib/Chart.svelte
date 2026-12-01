@@ -63,6 +63,17 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import {
+    isChartPersistenceEnabled,
+    loadPaneSnapshot,
+    recordPersistenceError,
+    registerChartFlusher,
+    registerConnectedPane,
+    savePaneSnapshot,
+    unregisterConnectedPane,
+    type PersistedChartSnapshot
+  } from './chart/persistenceStore';
   import { loadTradingView, type TvWidgetInstance } from './chart/tvLoader';
   import { toRgba, type ChartSettings } from './settings/chartSettings';
 
@@ -104,8 +115,17 @@
   let lastReportedInterval: string | null = null;
   let externalIntervalVersion = $state(0);
 
+  // Fallback remount counter if live theme/overrides bridge is unavailable
+  let fallbackRemountVersion = $state(0);
+
   let widgetIsReady = false;
+  let bridgeReady = false;
   let pendingExternalSwitch: { prev: string; until: number } | null = null;
+
+  let activeRequestBridge:
+    | (<T>(type: string, payload?: Record<string, unknown>, timeoutMs?: number) => Promise<T>)
+    | null = null;
+  let activeCaptureAndSave: ((reason: string) => Promise<void>) | null = null;
 
   function getActiveIframeWindow(): Window | null {
     const iframe = hostEl?.querySelector<HTMLIFrameElement>('iframe');
@@ -150,14 +170,10 @@
     }
   });
 
-  function buildWidgetOptions(
-    id: string,
+  function buildLiveOverrides(
     currentTheme: 'dark' | 'light',
-    s: ChartSettings,
-    sym: string,
-    ivl: string,
-    collapseSide: boolean
-  ): Record<string, unknown> {
+    s: ChartSettings
+  ): Record<string, string | number | boolean> {
     const bg = currentTheme === 'dark' ? '#000000' : '#ffffff';
     const transparent = 'rgba(0, 0, 0, 0)';
     const visibleGrid =
@@ -165,14 +181,13 @@
 
     const vertGridColor = s.verticalGrid ? visibleGrid : transparent;
     const horzGridColor = s.horizontalGrid ? visibleGrid : transparent;
-
     const c = s.candles;
-    const overrides: Record<string, string | number | boolean> = {
+
+    return {
       'paneProperties.backgroundType': 'solid',
       'paneProperties.background': bg,
       'paneProperties.vertGridProperties.color': vertGridColor,
       'paneProperties.horzGridProperties.color': horzGridColor,
-      'mainSeriesProperties.style': 1,
       'mainSeriesProperties.candleStyle.barColorsOnPrevClose': c.colorBarsOnPrevClose,
       'mainSeriesProperties.candleStyle.drawBody': c.drawBody,
       'mainSeriesProperties.candleStyle.upColor': c.drawBody ? toRgba(c.bodyUp) : transparent,
@@ -189,6 +204,25 @@
       'mainSeriesProperties.candleStyle.wickDownColor': c.drawWick
         ? toRgba(c.wickDown)
         : transparent
+    };
+  }
+
+  function buildWidgetOptions(
+    id: string,
+    currentTheme: 'dark' | 'light',
+    s: ChartSettings,
+    sym: string,
+    ivl: string,
+    collapseSide: boolean
+  ): Record<string, unknown> {
+    const bg = currentTheme === 'dark' ? '#000000' : '#ffffff';
+    const transparent = 'rgba(0, 0, 0, 0)';
+    const visibleGrid =
+      currentTheme === 'dark' ? 'rgba(242, 242, 242, 0.08)' : 'rgba(42, 46, 57, 0.06)';
+
+    const overrides: Record<string, string | number | boolean> = {
+      ...buildLiveOverrides(currentTheme, s),
+      'mainSeriesProperties.style': 1
     };
 
     const enabledFeatures: string[] = ['use_localstorage_for_settings'];
@@ -223,46 +257,288 @@
     return options;
   }
 
-  // Re-mount ONLY when theme, settings, containerId, collapseSide, or an explicit external
-  // symbol/interval change before iframe readiness occurs. Live changes inside the iframe update
-  // mountedSymbol / mountedInterval without touching optionsKey so the iframe stays intact.
+  // Re-mount ONLY when containerId, collapseSide, an explicit external symbol/interval change
+  // before iframe readiness occurs, or when a live theme/settings fallback remount is required.
+  // Theme & candle/grid settings update live inside the iframe without destroying drawings.
   const optionsKey = $derived(
     JSON.stringify({
       containerId,
-      theme,
-      settings,
       collapseSideToolbarByDefault,
       externalSymbolVersion,
-      externalIntervalVersion
+      externalIntervalVersion,
+      fallbackRemountVersion
     })
   );
 
+  // Live theme and chart settings updater (zero iframe teardown)
+  let lastAppliedTheme: 'dark' | 'light' | undefined;
+  let lastAppliedSettingsKey: string | undefined;
+
+  function triggerFallbackRemount() {
+    const cap = activeCaptureAndSave;
+    if (cap) {
+      const bump = () => {
+        fallbackRemountVersion += 1;
+      };
+      void cap('pre-remount').then(bump, bump);
+    } else {
+      fallbackRemountVersion += 1;
+    }
+  }
+
+  $effect(() => {
+    const nextTheme = theme;
+    const nextSettings = settings;
+    const nextSettingsKey = JSON.stringify(nextSettings);
+
+    if (lastAppliedTheme === undefined || lastAppliedSettingsKey === undefined) {
+      lastAppliedTheme = nextTheme;
+      lastAppliedSettingsKey = nextSettingsKey;
+      return;
+    }
+
+    const themeChanged = nextTheme !== lastAppliedTheme;
+    const settingsChanged = nextSettingsKey !== lastAppliedSettingsKey;
+    if (!themeChanged && !settingsChanged) return;
+
+    lastAppliedTheme = nextTheme;
+    lastAppliedSettingsKey = nextSettingsKey;
+
+    const req = activeRequestBridge;
+    if (!bridgeReady || !req) {
+      triggerFallbackRemount();
+      return;
+    }
+
+    const overrides = buildLiveOverrides(nextTheme, nextSettings);
+    if (themeChanged) {
+      void req<{ ok: boolean; error?: string }>(
+        'deplyze:chart-apply-theme',
+        { theme: nextTheme, overrides },
+        5000
+      )
+        .then((res) => {
+          if (!res?.ok) {
+            triggerFallbackRemount();
+          }
+        })
+        .catch(() => {
+          triggerFallbackRemount();
+        });
+    } else {
+      void req<{ ok: boolean; error?: string }>(
+        'deplyze:chart-apply-overrides',
+        { overrides },
+        3000
+      )
+        .then((res) => {
+          if (!res?.ok) {
+            triggerFallbackRemount();
+          }
+        })
+        .catch(() => {
+          triggerFallbackRemount();
+        });
+    }
+  });
+
   $effect(() => {
     const root = hostEl;
+    const currentPaneId = paneId;
     void optionsKey;
     if (!root) return;
 
-    const currentOptions = buildWidgetOptions(
-      containerId,
-      theme,
-      settings,
-      mountedSymbol,
-      mountedInterval,
-      collapseSideToolbarByDefault
+    const currentOptions = untrack(() =>
+      buildWidgetOptions(
+        containerId,
+        theme,
+        settings,
+        mountedSymbol,
+        mountedInterval,
+        collapseSideToolbarByDefault
+      )
     );
 
     let cancelled = false;
     let subscribed = false;
+    let hasRestored = false;
+    let hadExistingNonEmptySnapshot = false;
+    let hadUserMutationAfterRestore = false;
     let pollTimer: ReturnType<typeof setTimeout> | undefined;
     let infoTimer: ReturnType<typeof setInterval> | undefined;
+    let saveDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+    let saveMaxWaitTimer: ReturnType<typeof setTimeout> | undefined;
+    let saveInFlight = false;
+    let saveQueued = false;
+    let reqSeq = 0;
     let widgetInstance: TvWidgetInstance | null = null;
+
+    const pendingBridgeReqs = new Map<
+      number,
+      {
+        resolve: (value: unknown) => void;
+        reject: (reason?: unknown) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >();
+
     widgetIsReady = false;
+    bridgeReady = false;
     root.innerHTML = '';
 
     function getIframeWindow(): Window | null {
       const iframe = root?.querySelector<HTMLIFrameElement>('iframe');
       return iframe?.contentWindow ?? null;
     }
+
+    function sendBridgeRequest<T>(
+      type: string,
+      payload: Record<string, unknown> = {},
+      timeoutMs = 4000
+    ): Promise<T> {
+      return new Promise<T>((resolve, reject) => {
+        if (cancelled) {
+          reject(new Error('Chart unmounted'));
+          return;
+        }
+        const win = getIframeWindow();
+        if (!win) {
+          reject(new Error('Chart iframe window unavailable'));
+          return;
+        }
+        const requestId = ++reqSeq;
+        const timer = setTimeout(() => {
+          pendingBridgeReqs.delete(requestId);
+          reject(new Error(`Bridge timeout (${type})`));
+        }, timeoutMs);
+        pendingBridgeReqs.set(requestId, {
+          resolve: resolve as (value: unknown) => void,
+          reject,
+          timer
+        });
+        try {
+          win.postMessage({ type, requestId, ...payload }, '*');
+        } catch (err) {
+          clearTimeout(timer);
+          pendingBridgeReqs.delete(requestId);
+          reject(err);
+        }
+      });
+    }
+
+    function clearSaveTimers() {
+      if (saveDebounceTimer) {
+        clearTimeout(saveDebounceTimer);
+        saveDebounceTimer = undefined;
+      }
+      if (saveMaxWaitTimer) {
+        clearTimeout(saveMaxWaitTimer);
+        saveMaxWaitTimer = undefined;
+      }
+    }
+
+    async function captureAndSave(_reason: string): Promise<void> {
+      clearSaveTimers();
+      if (cancelled || !isChartPersistenceEnabled() || !bridgeReady || !hasRestored) {
+        return;
+      }
+      if (saveInFlight) {
+        saveQueued = true;
+        return;
+      }
+      saveInFlight = true;
+      try {
+        const resp = await sendBridgeRequest<{
+          snapshot?: PersistedChartSnapshot;
+          error?: string;
+        }>('deplyze:chart-capture', {}, 2500);
+
+        if (cancelled) return;
+        if (resp?.error || !resp?.snapshot) {
+          recordPersistenceError(resp?.error || 'Chart capture returned empty response');
+          return;
+        }
+
+        const snap = resp.snapshot;
+        if (
+          hadExistingNonEmptySnapshot &&
+          !hadUserMutationAfterRestore &&
+          snap.drawingsCount === 0 &&
+          snap.studiesCount === 0
+        ) {
+          return;
+        }
+
+        const savedOk = await savePaneSnapshot(currentPaneId, snap);
+        if (savedOk && (snap.drawingsCount > 0 || snap.studiesCount > 0)) {
+          hadExistingNonEmptySnapshot = true;
+        }
+      } catch (err) {
+        if (!cancelled) {
+          recordPersistenceError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        saveInFlight = false;
+        if (saveQueued && !cancelled) {
+          saveQueued = false;
+          void captureAndSave('queued');
+        }
+      }
+    }
+
+    function scheduleCaptureSave() {
+      if (cancelled || !isChartPersistenceEnabled() || !hasRestored) return;
+      if (saveDebounceTimer) clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = setTimeout(() => {
+        void captureAndSave('debounce');
+      }, 700);
+      if (!saveMaxWaitTimer) {
+        saveMaxWaitTimer = setTimeout(() => {
+          void captureAndSave('max-wait');
+        }, 3000);
+      }
+    }
+
+    async function restoreSavedState() {
+      try {
+        if (!isChartPersistenceEnabled()) return;
+        const saved = await loadPaneSnapshot(currentPaneId);
+        if (cancelled || !saved || !saved.chartState) return;
+        hadExistingNonEmptySnapshot = saved.drawingsCount > 0 || saved.studiesCount > 0;
+        const currentThemeAndSettings = untrack(() => ({
+          t: theme,
+          s: settings
+        }));
+        const res = await sendBridgeRequest<{ ok?: boolean; error?: string }>(
+          'deplyze:chart-restore',
+          {
+            snapshot: saved,
+            options: {
+              preserveCurrentTheme: true,
+              targetSymbol: resolveEmbedSafeTvSymbol(mountedSymbol),
+              targetInterval: mountedInterval,
+              overrides: buildLiveOverrides(currentThemeAndSettings.t, currentThemeAndSettings.s)
+            }
+          },
+          8000
+        );
+        if (!cancelled && !res?.ok) {
+          recordPersistenceError(res?.error || 'Chart restore returned failure');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          recordPersistenceError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!cancelled) {
+          hasRestored = true;
+        }
+      }
+    }
+
+    activeRequestBridge = sendBridgeRequest;
+    activeCaptureAndSave = captureAndSave;
+    const unregisterFlusher = registerChartFlusher(currentPaneId, () => captureAndSave('flush'));
 
     function sendQuoteSubscribe() {
       const win = getIframeWindow();
@@ -308,6 +584,51 @@
     function handleMessage(e: MessageEvent) {
       const win = getIframeWindow();
       if (!win || e.source !== win) return;
+
+      if (e.data && typeof e.data === 'object') {
+        const bridgeMsg = e.data as {
+          type?: unknown;
+          requestId?: unknown;
+          buildTime?: unknown;
+          message?: unknown;
+        };
+        if (typeof bridgeMsg.type === 'string' && bridgeMsg.type.startsWith('deplyze:chart-')) {
+          if (bridgeMsg.type === 'deplyze:chart-bridge-ready') {
+            bridgeReady = true;
+            registerConnectedPane(
+              currentPaneId,
+              typeof bridgeMsg.buildTime === 'string' ? bridgeMsg.buildTime : null
+            );
+            void restoreSavedState();
+            return;
+          }
+          if (bridgeMsg.type === 'deplyze:chart-bridge-error') {
+            recordPersistenceError(
+              typeof bridgeMsg.message === 'string'
+                ? bridgeMsg.message
+                : 'Chart persistence bridge unavailable'
+            );
+            return;
+          }
+          if (bridgeMsg.type === 'deplyze:chart-state-changed') {
+            if (!isChartPersistenceEnabled() || !hasRestored) return;
+            hadUserMutationAfterRestore = true;
+            scheduleCaptureSave();
+            return;
+          }
+          if (
+            typeof bridgeMsg.requestId === 'number' &&
+            pendingBridgeReqs.has(bridgeMsg.requestId)
+          ) {
+            const entry = pendingBridgeReqs.get(bridgeMsg.requestId)!;
+            pendingBridgeReqs.delete(bridgeMsg.requestId);
+            clearTimeout(entry.timer);
+            entry.resolve(bridgeMsg);
+          }
+          return;
+        }
+      }
+
       if (typeof e.data !== 'string') return;
 
       let msg: { provider?: string; name?: string; data?: Record<string, unknown> };
@@ -370,6 +691,9 @@
 
     const handleQuickSync = () => {
       if (widgetIsReady) querySymbolInfo();
+      if (bridgeReady && hasRestored && hadUserMutationAfterRestore) {
+        void captureAndSave('window-event');
+      }
     };
 
     window.addEventListener('message', handleMessage);
@@ -428,7 +752,18 @@
     return () => {
       cancelled = true;
       widgetIsReady = false;
+      bridgeReady = false;
       widgetInstance = null;
+      if (activeRequestBridge === sendBridgeRequest) activeRequestBridge = null;
+      if (activeCaptureAndSave === captureAndSave) activeCaptureAndSave = null;
+      unregisterFlusher();
+      unregisterConnectedPane(currentPaneId);
+      clearSaveTimers();
+      for (const req of pendingBridgeReqs.values()) {
+        clearTimeout(req.timer);
+        req.reject(new Error('Chart unmounted'));
+      }
+      pendingBridgeReqs.clear();
       if (pollTimer) clearTimeout(pollTimer);
       if (infoTimer) clearInterval(infoTimer);
       window.removeEventListener('message', handleMessage);

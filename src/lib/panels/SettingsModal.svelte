@@ -1,5 +1,14 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte';
   import ColorPickerPopover from './ColorPickerPopover.svelte';
+  import {
+    flushAllCharts,
+    getChartPersistenceStatus,
+    refreshSavedPanesCount,
+    setChartPersistenceEnabled,
+    subscribeChartPersistenceStatus,
+    type ChartPersistenceStatus
+  } from '../chart/persistenceStore';
   import {
     defaultCloudPrefs,
     exportBackupZip,
@@ -44,17 +53,20 @@
   interface Props {
     theme: 'dark' | 'light';
     settings: ChartSettings;
+    initialTab?: SettingsTab;
     onSave: (next: ChartSettings) => void;
     onClose: () => void;
   }
 
-  let { theme, settings, onSave, onClose }: Props = $props();
+  let { theme, settings, initialTab = 'canvas', onSave, onClose }: Props = $props();
 
   const MODAL_WIDTH = 680;
   const MODAL_HEIGHT = 590;
   const TITLE_BAR_HEIGHT = 32;
 
-  let activeTab = $state<SettingsTab>('canvas');
+  let activeTab = $state<SettingsTab>(untrack(() => initialTab));
+  let persistenceStatus = $state<ChartPersistenceStatus>(getChartPersistenceStatus());
+  let flushingCharts = $state(false);
 
   // Local draft for persistent chart settings (committed on Ok, discarded on Cancel)
   // svelte-ignore state_referenced_locally
@@ -101,11 +113,38 @@
     if (backupLoaded) return;
     backupLoaded = true;
     try {
-      const [prefs, stats] = await Promise.all([loadCloudPrefs(), getWorkspaceStats()]);
+      const [prefs, stats] = await Promise.all([
+        loadCloudPrefs(),
+        getWorkspaceStats(),
+        refreshSavedPanesCount()
+      ]);
       cloudPrefs = prefs;
       backupStats = stats;
     } catch {
       // ignore
+    }
+  }
+
+  onMount(() => {
+    const unsub = subscribeChartPersistenceStatus((next) => {
+      persistenceStatus = next;
+    });
+    if (activeTab === 'backup') {
+      void ensureBackupLoaded();
+    }
+    return () => {
+      unsub();
+    };
+  });
+
+  async function handleFlushChartsNow() {
+    if (flushingCharts) return;
+    flushingCharts = true;
+    try {
+      await flushAllCharts(2000);
+      await refreshSavedPanesCount();
+    } finally {
+      flushingCharts = false;
     }
   }
 
@@ -899,6 +938,80 @@
             </button>
           </div>
         {/if}
+
+        <section class="settings-section">
+          <h3 class="section-label">
+            Chart Persistence ·
+            {persistenceStatus.health === 'working'
+              ? 'Working'
+              : persistenceStatus.health === 'error'
+                ? 'Error'
+                : persistenceStatus.health === 'disabled'
+                  ? 'Off'
+                  : 'Connecting…'}
+          </h3>
+
+          <div class="persistence-status-card">
+            <div class="persistence-status-top">
+              <div class="persistence-badge" class:ok={persistenceStatus.health === 'working'} class:err={persistenceStatus.health === 'error'} class:off={persistenceStatus.health === 'disabled'}>
+                <span class="p-dot" aria-hidden="true"></span>
+                <span>
+                  {#if persistenceStatus.health === 'working'}
+                    Working ({persistenceStatus.connectedPanes} chart{persistenceStatus.connectedPanes === 1 ? '' : 's'} active)
+                  {:else if persistenceStatus.health === 'error'}
+                    Save issue detected
+                  {:else if persistenceStatus.health === 'disabled'}
+                    Disabled
+                  {:else}
+                    Waiting for chart…
+                  {/if}
+                </span>
+              </div>
+              <span class="persistence-count">
+                {persistenceStatus.savedPanesCount} saved chart{persistenceStatus.savedPanesCount === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div class="persistence-meta-row">
+              <span>Last saved: {formatBackupStamp(persistenceStatus.lastSavedAt)}</span>
+              {#if persistenceStatus.lastSavedSummary}
+                <span class="persistence-summary">{persistenceStatus.lastSavedSummary}</span>
+              {/if}
+            </div>
+
+            {#if persistenceStatus.lastError}
+              <div class="persistence-err-box" role="status">
+                <strong>Last error ({formatBackupStamp(persistenceStatus.lastErrorAt)}):</strong>
+                <span>{persistenceStatus.lastError}</span>
+              </div>
+            {/if}
+          </div>
+
+          <div class="setting-row">
+            <label class="checkbox-label">
+              <input
+                type="checkbox"
+                checked={persistenceStatus.enabled}
+                onchange={(e) =>
+                  setChartPersistenceEnabled((e.currentTarget as HTMLInputElement).checked)}
+              />
+              <span class="checkbox-box" aria-hidden="true">
+                <svg viewBox="0 0 14 14"><path d="m3 7.2 2.6 2.6L11 4.2" /></svg>
+              </span>
+              <span>Save drawings, indicators &amp; chart state</span>
+            </label>
+            <div class="row-controls">
+              <button
+                class="backup-btn"
+                type="button"
+                disabled={!persistenceStatus.enabled || flushingCharts || persistenceStatus.connectedPanes === 0}
+                onclick={() => void handleFlushChartsNow()}
+              >
+                {flushingCharts ? 'Saving…' : 'Save now'}
+              </button>
+            </div>
+          </div>
+        </section>
 
         <section class="settings-section">
           <h3 class="section-label">Local Workspace ({formatBytes(backupStats.totalBytes)})</h3>
@@ -1784,5 +1897,83 @@
     background: var(--sm-nav-active);
     color: var(--sm-text);
     border-color: transparent;
+  }
+
+  .persistence-status-card {
+    padding: 9px 10px;
+    margin-bottom: 6px;
+    border-radius: 7px;
+    border: 1px solid var(--sm-divider);
+    background: var(--sm-control-bg);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .persistence-status-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .persistence-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--sm-secondary);
+  }
+
+  .persistence-badge.ok {
+    color: #089981;
+  }
+
+  .persistence-badge.err {
+    color: #f23645;
+  }
+
+  .p-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    flex: 0 0 auto;
+  }
+
+  .persistence-count {
+    font-size: 11px;
+    color: var(--sm-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .persistence-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--sm-secondary);
+  }
+
+  .persistence-summary {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .persistence-err-box {
+    padding: 6px 8px;
+    border-radius: 5px;
+    border: 1px solid rgba(242, 54, 69, 0.35);
+    background: rgba(242, 54, 69, 0.12);
+    color: #f23645;
+    font-size: 11.5px;
+    line-height: 1.35;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    word-break: break-word;
   }
 </style>
