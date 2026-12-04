@@ -678,6 +678,7 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
       var stats = {
         layers: 0,
         boxes: 0,
+        profileBars: 0,
         lines: 0,
         plots: 0,
         labels: 0,
@@ -827,6 +828,72 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
           }
         }
 
+        // 2b. Floating-point Volume Profile / Horizontal Histogram Bars (strictly below lines & badges)
+        if (Array.isArray(prim.profileBars) && prim.profileBars.length > 0) {
+          for (var pbi = 0; pbi < prim.profileBars.length; pbi++) {
+            var pb = prim.profileBars[pbi];
+            if (!pb || !Array.isArray(pb.segments) || pb.segments.length === 0) continue;
+            var pyTop = yOf(pb.topPrice);
+            var pyBot = yOf(pb.bottomPrice);
+            if (!isFinite(pyTop) || !isFinite(pyBot)) continue;
+            var rawTop = Math.min(pyTop, pyBot);
+            var rawBot = Math.max(pyTop, pyBot);
+            if (rawBot < 0 || rawTop > cssH) continue;
+
+            var rawH = rawBot - rawTop;
+            var gap = rawH >= 4 ? Math.max(1, Math.min(2, rawH * 0.1)) : 0;
+            var drawTop = rawTop + gap * 0.5;
+            var drawH = Math.max(1, rawH - gap);
+
+            var maxPct = typeof pb.maxWidthPct === 'number' && isFinite(pb.maxWidthPct) ? pb.maxWidthPct : 20;
+            if (pb.align === 'leftAnchor') {
+              var anchorX = xOf(pb.anchorIndex, pb.anchorTime);
+              if (!isFinite(anchorX)) continue;
+              var maxBarsW =
+                typeof pb.maxWidthBars === 'number' && isFinite(pb.maxWidthBars) && pb.maxWidthBars > 0
+                  ? pb.maxWidthBars * barSpacing
+                  : cssW * (maxPct / 100);
+              var maxLeftPx = Math.max(4, Math.min(cssW * 0.85, maxBarsW));
+              var cursorX = anchorX;
+              for (var sgi = 0; sgi < pb.segments.length; sgi++) {
+                var segL = pb.segments[sgi];
+                if (!segL || !(segL.ratio > 0)) continue;
+                var segW = Math.max(1, segL.ratio * maxLeftPx);
+                var segLeft = Math.max(-2, cursorX);
+                var segRight = Math.min(cssW + 2, cursorX + segW);
+                if (segRight > segLeft) {
+                  ctx.fillStyle = segL.color;
+                  ctx.fillRect(segLeft, drawTop, segRight - segLeft, drawH);
+                }
+                cursorX += segW;
+              }
+            } else {
+              // Right-edge VPVR spine pinned cleanly against the plot right edge (growing leftward)
+              var extraMarginBars =
+                typeof pb.rightMarginBars === 'number' && isFinite(pb.rightMarginBars) && pb.rightMarginBars > 4
+                  ? pb.rightMarginBars - 4
+                  : 0;
+              var marginPx = Math.min(cssW * 0.25, extraMarginBars * Math.max(2, barSpacing * 0.5));
+              var spineX = cssW - marginPx;
+              var maxRightPx = Math.max(16, Math.min(spineX - 4, cssW * (maxPct / 100)));
+              var cursorR = spineX;
+              for (var sgr = 0; sgr < pb.segments.length; sgr++) {
+                var segR = pb.segments[sgr];
+                if (!segR || !(segR.ratio > 0)) continue;
+                var segRW = Math.max(1, segR.ratio * maxRightPx);
+                var segRRight = Math.min(cssW + 2, cursorR);
+                var segRLeft = Math.max(-2, cursorR - segRW);
+                if (segRRight > segRLeft) {
+                  ctx.fillStyle = segR.color;
+                  ctx.fillRect(segRLeft, drawTop, segRRight - segRLeft, drawH);
+                }
+                cursorR -= segRW;
+              }
+            }
+            stats.profileBars += 1;
+          }
+        }
+
         // 3. Continuous Plots
         if (Array.isArray(prim.plots)) {
           for (var pi = 0; pi < prim.plots.length; pi++) {
@@ -973,16 +1040,15 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
               ctx.textBaseline = 'middle';
             }
 
-            if (drawX + textW < -20 || drawX - textW > cssW + 20) continue;
-
             if (lb.bgColor) {
-              var padX = 4;
-              var boxH = lb.size === 'tiny' ? 14 : 16;
+              var padX = 6;
+              var boxH = lb.size === 'tiny' ? 16 : lb.size === 'normal' ? 21 : 18;
+              var boxW = textW + padX * 2;
               var boxX =
                 ctx.textAlign === 'center'
-                  ? drawX - textW / 2 - padX
+                  ? drawX - boxW / 2
                   : ctx.textAlign === 'right'
-                    ? drawX - textW - padX
+                    ? drawX - boxW
                     : drawX - padX;
               var boxY =
                 ctx.textBaseline === 'bottom'
@@ -990,9 +1056,37 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
                   : ctx.textBaseline === 'top'
                     ? drawY
                     : drawY - boxH / 2;
+
+              // Clamp pill badge cleanly inside visible plot bounds so POC badges never clip off-screen
+              if (boxX + boxW > cssW - 6) boxX = cssW - boxW - 6;
+              if (boxX < 6) boxX = 6;
+              if (boxY + boxH > cssH - 6) boxY = cssH - boxH - 6;
+              if (boxY < 6) boxY = 6;
+
+              var rBadge = 3.5;
               ctx.fillStyle = lb.bgColor;
-              ctx.fillRect(boxX, boxY, textW + padX * 2, boxH);
+              ctx.beginPath();
+              ctx.moveTo(boxX + rBadge, boxY);
+              ctx.lineTo(boxX + boxW - rBadge, boxY);
+              ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + rBadge);
+              ctx.lineTo(boxX + boxW, boxY + boxH - rBadge);
+              ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - rBadge, boxY + boxH);
+              ctx.lineTo(boxX + rBadge, boxY + boxH);
+              ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - rBadge);
+              ctx.lineTo(boxX, boxY + rBadge);
+              ctx.quadraticCurveTo(boxX, boxY, boxX + rBadge, boxY);
+              ctx.closePath();
+              ctx.fill();
+
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillStyle = lb.color || '#0A0A0A';
+              ctx.fillText(lb.text, boxX + boxW / 2, boxY + boxH / 2 + 0.5);
+              stats.labels += 1;
+              continue;
             }
+
+            if (drawX + textW < -20 || drawX - textW > cssW + 20) continue;
 
             ctx.fillStyle = lb.color || '#FAFAFA';
             ctx.fillText(lb.text, drawX, drawY);

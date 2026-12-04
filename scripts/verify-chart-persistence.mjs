@@ -30,14 +30,15 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const LIB_RS_PATH = path.join(REPO_ROOT, 'src-tauri', 'src', 'lib.rs');
 const require = createRequire(import.meta.url);
 
-function loadSmcIndicatorModule() {
+function loadBuiltinIndicatorModules() {
   const esbuild = require('esbuild');
   const built = esbuild.buildSync({
     stdin: {
       contents: `
         import { SMC_STRUCTURE_OB_INDICATOR } from './src/lib/indicators/smcStructureOb';
+        import { VOLUME_PROFILE_FIXED_RANGE_INDICATOR } from './src/lib/indicators/volumeProfileFixedRange';
         import { createDefaultIndicatorInstance } from './src/lib/indicators/registry';
-        export { SMC_STRUCTURE_OB_INDICATOR, createDefaultIndicatorInstance };
+        export { SMC_STRUCTURE_OB_INDICATOR, VOLUME_PROFILE_FIXED_RANGE_INDICATOR, createDefaultIndicatorInstance };
       `,
       resolveDir: REPO_ROOT,
       loader: 'ts'
@@ -859,9 +860,14 @@ async function run() {
       `bars=${ov.barsCount}, canvas=${ov.stats.canvasWidth}x${ov.stats.canvasHeight}, belowTopCanvas=${ov.stats.belowTopCanvas}`
     );
 
-    // 11. SMC Parity Regression: Fresh Add vs TF Switch (60 -> 15 -> 60) vs Persisted Reload (with EMA 50)
-    const { SMC_STRUCTURE_OB_INDICATOR, createDefaultIndicatorInstance } = loadSmcIndicatorModule();
+    // 11. SMC + VP Fixed Range Multi-Layer Parity: Fresh Add vs TF Switch (60 -> 15 -> 60) vs Persisted Reload (with EMA 50)
+    const {
+      SMC_STRUCTURE_OB_INDICATOR,
+      VOLUME_PROFILE_FIXED_RANGE_INDICATOR,
+      createDefaultIndicatorInstance
+    } = loadBuiltinIndicatorModules();
     const smcInst = createDefaultIndicatorInstance(SMC_STRUCTURE_OB_INDICATOR);
+    const vpInst = createDefaultIndicatorInstance(VOLUME_PROFILE_FIXED_RANGE_INDICATOR);
 
     const tuplesToBars = (tuples) => {
       const byTime = new Map();
@@ -893,47 +899,73 @@ async function run() {
 
     const computeAndVerifySmcOnLiveChart = async (label, expectedInterval) => {
       const data = await waitWarmedBarsForInterval(expectedInterval, 350);
-      const prim = SMC_STRUCTURE_OB_INDICATOR.compute(data.bars, smcInst, {
+      const ctx = {
         symbol: data.symbol,
         interval: data.interval,
         theme: 'dark'
-      });
+      };
+      const prim = SMC_STRUCTURE_OB_INDICATOR.compute(data.bars, smcInst, ctx);
+      const vpPrim = VOLUME_PROFILE_FIXED_RANGE_INDICATOR.compute(data.bars, vpInst, ctx);
+      assert(
+        Array.isArray(vpPrim.profileBars) && vpPrim.profileBars.length >= 10,
+        `${label}: expected VP profileBars >= 10, got ${vpPrim.profileBars?.length ?? 0}`
+      );
+      assert(
+        vpPrim.lines.length === 3 && vpPrim.labels.length === 1 && vpPrim.legendValues?.length === 3,
+        `${label}: expected VP 3 lines (VAH/VAL/POC), 1 POC badge, 3 legend values`
+      );
+
       const layerPayload = JSON.stringify([
         {
           instanceId: smcInst.instanceId,
           indicatorId: smcInst.indicatorId,
           visible: true,
           primitives: prim
+        },
+        {
+          instanceId: vpInst.instanceId,
+          indicatorId: vpInst.indicatorId,
+          visible: true,
+          primitives: vpPrim
         }
       ]);
       const rResp = await evalPage(
         `window.sendToIframe('deplyze:chart-render-layers', { symbol: ${JSON.stringify(data.symbol)}, interval: ${JSON.stringify(data.interval)}, layers: ${layerPayload} })`
       );
       assert(rResp?.ok, `${label}: render failed (${rResp?.error})`);
+      assert(
+        rResp.stats?.layers === 2 && rResp.stats?.profileBars > 0 && rResp.stats?.belowTopCanvas === true,
+        `${label}: expected 2 painted layers (SMC + VP) below crosshair, got ${JSON.stringify(rResp.stats)}`
+      );
 
-      // Verify X-coordinate alignment of top OB & structure lines via timePointToIndex vs tvBarIndex
+      // Verify X-coordinate alignment of top OB & VP left-anchor via timePointToIndex vs tvBarIndex
       const firstBox = prim.boxes[0] || null;
       assert(firstBox && typeof firstBox.leftTime === 'number', `${label}: expected at least 1 Order Block with leftTime`);
+      const pocLine = vpPrim.lines[vpPrim.lines.length - 1];
       const alignCheck = await evalTv(`(() => {
         const cw = window.chartWidgetCollection.activeChartWidget.value();
         const ts = cw.model().model().timeScale();
         const tpi = ts.timePointToIndex(${firstBox.leftTime});
         const xByTpi = typeof tpi === 'number' ? ts.indexToCoordinate(tpi) : null;
         const xByIdx = ts.indexToCoordinate(${firstBox.leftIndex});
+        const vpTpi = ts.timePointToIndex(${pocLine.x1Time});
         return {
           tpi,
           expectedIdx: ${firstBox.leftIndex},
+          vpTpi,
+          vpExpectedIdx: ${pocLine.x1Index},
           xByTpi,
           xByIdx,
           driftPx: (typeof xByTpi === 'number' && typeof xByIdx === 'number') ? Math.abs(xByTpi - xByIdx) : 999
         };
       })()`);
       assert(
-        alignCheck.tpi === firstBox.leftIndex && alignCheck.driftPx < 0.05,
+        alignCheck.tpi === firstBox.leftIndex && alignCheck.vpTpi === pocLine.x1Index && alignCheck.driftPx < 0.05,
         `${label}: X-axis drift detected! ${JSON.stringify(alignCheck)}`
       );
 
       const legendKey = (prim.legendValues || []).map((v) => `${v.label}:${v.value}`).join('|');
+      const vpLegendKey = (vpPrim.legendValues || []).map((v) => `${v.label}:${v.value}`).join('|');
       const hlKey = prim.labels
         .filter((l) => l.text.includes('High') || l.text.includes('Low'))
         .map((l) => `${l.text}@${l.yPrice.toFixed(3)}`)
@@ -942,6 +974,7 @@ async function run() {
       return {
         barsCount: data.bars.length,
         legendKey,
+        vpLegendKey,
         hlKey,
         topOb: {
           leftTime: firstBox.leftTime,
@@ -976,6 +1009,10 @@ async function run() {
       `TF round-trip legend mismatch: fresh=${fresh60.legendKey} vs roundTrip=${afterRoundTrip60.legendKey}`
     );
     assert(
+      afterRoundTrip60.vpLegendKey === fresh60.vpLegendKey,
+      `TF round-trip VP mismatch: fresh=${fresh60.vpLegendKey} vs roundTrip=${afterRoundTrip60.vpLegendKey}`
+    );
+    assert(
       afterRoundTrip60.hlKey === fresh60.hlKey,
       `TF round-trip Strong/Weak H/L mismatch: fresh=${fresh60.hlKey} vs roundTrip=${afterRoundTrip60.hlKey}`
     );
@@ -1000,6 +1037,10 @@ async function run() {
       `Reload legend mismatch: fresh=${fresh60.legendKey} vs reloaded=${afterReload60.legendKey}`
     );
     assert(
+      afterReload60.vpLegendKey === fresh60.vpLegendKey,
+      `Reload VP mismatch: fresh=${fresh60.vpLegendKey} vs reloaded=${afterReload60.vpLegendKey}`
+    );
+    assert(
       afterReload60.hlKey === fresh60.hlKey,
       `Reload Strong/Weak H/L mismatch: fresh=${fresh60.hlKey} vs reloaded=${afterReload60.hlKey}`
     );
@@ -1009,9 +1050,9 @@ async function run() {
     );
 
     recordCheck(
-      'SMC parity (fresh vs 60->15->60 vs persisted reload + 0px X-drift)',
+      'SMC + VP Fixed Range parity (fresh vs 60->15->60 vs persisted reload + 0px X-drift)',
       true,
-      `${fresh60.legendKey} · ${fresh60.hlKey} · drift=0px`
+      `SMC(${fresh60.legendKey}) · VP(${fresh60.vpLegendKey}) · drift=0px`
     );
 
     console.log(`\nALL ${checks.length} CHECKS PASSED.`);

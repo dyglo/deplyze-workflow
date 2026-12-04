@@ -99,7 +99,6 @@
           title="Open indicator settings"
           onclick={() => requestOpenIndicatorSettings(paneId, row.inst.instanceId)}
         >
-          <span class="legend-fx" aria-hidden="true">fx</span>
           <span class="legend-name">{row.title}</span>
         </button>
 
@@ -226,13 +225,6 @@
     align-items: center;
     gap: 5px;
     cursor: pointer;
-  }
-
-  .legend-fx {
-    font-size: 10px;
-    font-style: italic;
-    font-weight: 700;
-    color: #a3a3a3;
   }
 
   .legend-name {

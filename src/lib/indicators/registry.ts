@@ -1,6 +1,7 @@
 import type { RgbaColor } from '../settings/chartSettings';
 import { makeWorkspaceId } from '../workspace/storage';
 import { SMC_STRUCTURE_OB_INDICATOR } from './smcStructureOb';
+import { VOLUME_PROFILE_FIXED_RANGE_INDICATOR } from './volumeProfileFixedRange';
 import type {
   AppliedIndicatorInstance,
   BuiltinIndicatorDefinition,
@@ -8,7 +9,8 @@ import type {
 } from './types';
 
 export const BUILTIN_INDICATORS: readonly BuiltinIndicatorDefinition[] = [
-  SMC_STRUCTURE_OB_INDICATOR
+  SMC_STRUCTURE_OB_INDICATOR,
+  VOLUME_PROFILE_FIXED_RANGE_INDICATOR
 ];
 
 const BY_ID = new Map<string, BuiltinIndicatorDefinition>(

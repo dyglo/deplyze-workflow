@@ -20,8 +20,10 @@ export function getRequiredWarmupBars(instances: AppliedIndicatorInstance[]): nu
   for (const inst of instances) {
     if (!inst.visible) continue;
     const def = getBuiltinIndicator(inst.indicatorId);
-    if (def && def.warmupBars > maxWarmup) {
-      maxWarmup = def.warmupBars;
+    if (!def) continue;
+    const needed = def.getWarmupBars ? def.getWarmupBars(inst) : def.warmupBars;
+    if (needed > maxWarmup) {
+      maxWarmup = needed;
     }
   }
   return maxWarmup;

@@ -148,6 +148,29 @@ export interface IndicatorCandleColorPrimitive {
   color: string;
 }
 
+export interface IndicatorProfileBarSegment {
+  /** Fraction of profile max width in [0..1] */
+  ratio: number;
+  color: string;
+}
+
+export interface IndicatorProfileBarPrimitive {
+  topPrice: number;
+  bottomPrice: number;
+  /** 'rightEdge' pins spine to plot right edge (growing left like VPVR); 'leftAnchor' grows right from anchor candle */
+  align: 'rightEdge' | 'leftAnchor';
+  anchorIndex?: number;
+  anchorTime?: number;
+  /** Max profile width as % of plot width (used in rightEdge mode) */
+  maxWidthPct: number;
+  /** Max profile width in bars (used in leftAnchor mode so bars scale with candle zoom) */
+  maxWidthBars?: number;
+  /** Right margin in bars (default 4 renders flush VPVR spine; >4 offsets leftward from right edge) */
+  rightMarginBars?: number;
+  /** Ordered segments outward from the spine (e.g. [single] or [up, down]) */
+  segments: IndicatorProfileBarSegment[];
+}
+
 export interface IndicatorLegendValue {
   label?: string;
   value: string;
@@ -156,6 +179,7 @@ export interface IndicatorLegendValue {
 
 export interface IndicatorPrimitives {
   boxes: IndicatorBoxPrimitive[];
+  profileBars?: IndicatorProfileBarPrimitive[];
   lines: IndicatorLinePrimitive[];
   plots: IndicatorPlotPrimitive[];
   labels: IndicatorLabelPrimitive[];
@@ -195,6 +219,8 @@ export interface BuiltinIndicatorDefinition {
   placement: 'overlay';
   /** Minimum historical bars requested via `mainSeries.requestMoreData()` on load */
   warmupBars: number;
+  /** Optional dynamic warmup bar calculator based on user inputs (e.g. VP Number of Bars) */
+  getWarmupBars?: (instance: AppliedIndicatorInstance) => number;
   version: number;
   params: IndicatorParamDef[];
   formatTitle?: (instance: AppliedIndicatorInstance) => string;
