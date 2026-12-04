@@ -51,6 +51,7 @@
     playbookState: PlaybookState;
     imagesDir: string;
     activeSymbol: string;
+    gradeConfigOpen?: boolean;
     onConfigureGrades?: (strategyName: string) => void;
     onClose: () => void;
   }
@@ -66,6 +67,7 @@
     playbookState,
     imagesDir,
     activeSymbol,
+    gradeConfigOpen = false,
     onConfigureGrades,
     onClose
   }: Props = $props();
@@ -256,7 +258,7 @@
   });
 
   function handleWindowKeyDown(e: KeyboardEvent) {
-    if (lightboxState) return;
+    if (lightboxState || gradeConfigOpen) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -318,7 +320,7 @@
   }
 
   function handlePaste(e: ClipboardEvent) {
-    if (modalStatus !== 'traded' || lightboxState) return;
+    if (modalStatus !== 'traded' || lightboxState || gradeConfigOpen) return;
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];

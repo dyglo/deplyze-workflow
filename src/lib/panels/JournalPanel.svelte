@@ -1505,6 +1505,7 @@
     {playbookState}
     {imagesDir}
     {activeSymbol}
+    gradeConfigOpen={gradeConfigStrategy !== null}
     onConfigureGrades={(st) => (gradeConfigStrategy = st)}
     onClose={() => (modalState = null)}
   />
