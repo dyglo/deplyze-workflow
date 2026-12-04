@@ -21,12 +21,37 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 const LIB_RS_PATH = path.join(REPO_ROOT, 'src-tauri', 'src', 'lib.rs');
+const require = createRequire(import.meta.url);
+
+function loadSmcIndicatorModule() {
+  const esbuild = require('esbuild');
+  const built = esbuild.buildSync({
+    stdin: {
+      contents: `
+        import { SMC_STRUCTURE_OB_INDICATOR } from './src/lib/indicators/smcStructureOb';
+        import { createDefaultIndicatorInstance } from './src/lib/indicators/registry';
+        export { SMC_STRUCTURE_OB_INDICATOR, createDefaultIndicatorInstance };
+      `,
+      resolveDir: REPO_ROOT,
+      loader: 'ts'
+    },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    external: ['@tauri-apps/api/core']
+  });
+  const mod = { exports: {} };
+  new Function('exports', 'require', 'module', built.outputFiles[0].text)(mod.exports, require, mod);
+  return mod.exports;
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -410,6 +435,9 @@ async function run() {
     assert(readyInfo?.capabilities?.hasState, 'ChartWidget.state() missing');
     assert(readyInfo?.capabilities?.hasLoadContent, 'ChartWidget.loadContent() missing');
     assert(readyInfo?.capabilities?.hasApplyTheme, 'ChartWidgetCollection.applyTheme() missing');
+    assert(readyInfo?.capabilities?.hasMainSeriesBars, 'mainSeries.bars() missing');
+    assert(readyInfo?.capabilities?.hasIndexToCoordinate, 'timeScale.indexToCoordinate() missing');
+    assert(readyInfo?.capabilities?.hasPriceToCoordinate, 'priceScale.priceToCoordinate() missing');
     recordCheck(
       'Bridge handshake & capabilities',
       true,
@@ -749,6 +777,241 @@ async function run() {
       'Multi-path fallback replay (dto+template)',
       true,
       `path=${fallbackResp.restorePath}, ${afterFallback.visibleDrawingsCount}/${beforeInspect.visibleDrawingsCount} drawings, ${afterFallback.studiesCount}/2 studies`
+    );
+
+    // 10. Built-in Indicator Runtime APIs, Warmup Sync & HiDPI Overlay Canvas (below crosshair layer)
+    const barsReqResp = await evalPage(`window.sendToIframe('deplyze:chart-bars-request', { minBars: 350 })`);
+    assert(
+      barsReqResp?.ok && barsReqResp.payload && Array.isArray(barsReqResp.payload.bars) && barsReqResp.payload.bars.length > 50,
+      `Bar sync request failed: ${JSON.stringify(barsReqResp?.error || 'empty bars')}`
+    );
+    await sleep(1500);
+    const barsAfterWarmup = await evalPage(`window.sendToIframe('deplyze:chart-bars-request', { minBars: 350 })`);
+    const sampleBars = barsAfterWarmup?.payload?.bars || barsReqResp.payload.bars;
+    const lastTuple = sampleBars[sampleBars.length - 1];
+    const prevTuple = sampleBars[Math.max(0, sampleBars.length - 20)];
+    assert(
+      Array.isArray(lastTuple) && lastTuple.length >= 6 && Number.isFinite(lastTuple[0]) && Number.isFinite(lastTuple[4]),
+      `Unexpected bar tuple shape: ${JSON.stringify(lastTuple)}`
+    );
+
+    const testLayerPayload = JSON.stringify([
+      {
+        instanceId: 'ind-verify-smc',
+        indicatorId: 'smc-structure-ob',
+        visible: true,
+        primitives: {
+          boxes: [
+            {
+              leftIndex: prevTuple[0],
+              rightIndex: lastTuple[0],
+              topPrice: prevTuple[3],
+              bottomPrice: prevTuple[4],
+              fillColor: 'rgba(250, 250, 250, 0.2)',
+              borderColor: null,
+              extendRight: true
+            }
+          ],
+          lines: [
+            {
+              x1Index: prevTuple[0],
+              y1Price: prevTuple[3],
+              x2Index: lastTuple[0],
+              y2Price: prevTuple[3],
+              color: '#FAFAFA',
+              width: 1,
+              style: 'dashed'
+            }
+          ],
+          plots: [],
+          labels: [
+            {
+              xIndex: Math.round((prevTuple[0] + lastTuple[0]) / 2),
+              yPrice: prevTuple[3],
+              text: 'BOS',
+              color: '#FAFAFA',
+              size: 'tiny',
+              anchor: 'above'
+            }
+          ],
+          markers: []
+        }
+      }
+    ]);
+    const renderResp = await evalPage(`window.sendToIframe('deplyze:chart-render-layers', { layers: ${testLayerPayload} })`);
+    assert(renderResp?.ok, `Overlay render failed: ${renderResp?.error}`);
+
+    const ovInspect = await evalPage(`window.sendToIframe('deplyze:chart-overlay-inspect')`);
+    const ov = ovInspect?.info;
+    assert(ov?.hasChartWidgetCollection === true, 'chartWidgetCollection runtime assertion failed');
+    assert(ov?.hasMainSeriesBars === true, 'ms.bars() runtime assertion failed');
+    assert(ov?.hasIndexToCoordinate === true, 'timeScale.indexToCoordinate() runtime assertion failed');
+    assert(ov?.hasPriceToCoordinate === true, 'priceScale.priceToCoordinate() runtime assertion failed');
+    assert(ov?.overlayCanvasMounted === true, 'Indicator HiDPI overlay canvas not mounted');
+    assert(ov?.stats?.belowTopCanvas === true, 'Indicator canvas must sit below TradingView top/crosshair canvas');
+    assert(
+      ov?.stats?.layers === 1 && ov?.stats?.boxes === 1 && ov?.stats?.lines === 1 && ov?.stats?.labels === 1,
+      `Unexpected painted primitives stats: ${JSON.stringify(ov?.stats)}`
+    );
+    recordCheck(
+      'Built-in indicator bar sync, 4 runtime APIs & HiDPI canvas',
+      true,
+      `bars=${ov.barsCount}, canvas=${ov.stats.canvasWidth}x${ov.stats.canvasHeight}, belowTopCanvas=${ov.stats.belowTopCanvas}`
+    );
+
+    // 11. SMC Parity Regression: Fresh Add vs TF Switch (60 -> 15 -> 60) vs Persisted Reload (with EMA 50)
+    const { SMC_STRUCTURE_OB_INDICATOR, createDefaultIndicatorInstance } = loadSmcIndicatorModule();
+    const smcInst = createDefaultIndicatorInstance(SMC_STRUCTURE_OB_INDICATOR);
+
+    const tuplesToBars = (tuples) => {
+      const byTime = new Map();
+      for (const r of tuples) {
+        byTime.set(r[1], {
+          tvBarIndex: r[0],
+          time: r[1],
+          open: r[2],
+          high: r[3],
+          low: r[4],
+          close: r[5],
+          volume: typeof r[6] === 'number' ? r[6] : 0
+        });
+      }
+      return Array.from(byTime.values()).sort((a, b) => a.tvBarIndex - b.tvBarIndex);
+    };
+
+    const waitWarmedBarsForInterval = async (expectedInterval, minBars = 350) => {
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const res = await evalPage(`window.sendToIframe('deplyze:chart-bars-request', { minBars: ${minBars} })`);
+        const p = res?.ok ? res.payload : null;
+        if (p && p.interval === expectedInterval && Array.isArray(p.bars) && p.bars.length >= minBars) {
+          return { symbol: p.symbol, interval: p.interval, bars: tuplesToBars(p.bars) };
+        }
+        await sleep(350);
+      }
+      throw new Error(`Timed out waiting for >=${minBars} warmed bars on interval=${expectedInterval}`);
+    };
+
+    const computeAndVerifySmcOnLiveChart = async (label, expectedInterval) => {
+      const data = await waitWarmedBarsForInterval(expectedInterval, 350);
+      const prim = SMC_STRUCTURE_OB_INDICATOR.compute(data.bars, smcInst, {
+        symbol: data.symbol,
+        interval: data.interval,
+        theme: 'dark'
+      });
+      const layerPayload = JSON.stringify([
+        {
+          instanceId: smcInst.instanceId,
+          indicatorId: smcInst.indicatorId,
+          visible: true,
+          primitives: prim
+        }
+      ]);
+      const rResp = await evalPage(
+        `window.sendToIframe('deplyze:chart-render-layers', { symbol: ${JSON.stringify(data.symbol)}, interval: ${JSON.stringify(data.interval)}, layers: ${layerPayload} })`
+      );
+      assert(rResp?.ok, `${label}: render failed (${rResp?.error})`);
+
+      // Verify X-coordinate alignment of top OB & structure lines via timePointToIndex vs tvBarIndex
+      const firstBox = prim.boxes[0] || null;
+      assert(firstBox && typeof firstBox.leftTime === 'number', `${label}: expected at least 1 Order Block with leftTime`);
+      const alignCheck = await evalTv(`(() => {
+        const cw = window.chartWidgetCollection.activeChartWidget.value();
+        const ts = cw.model().model().timeScale();
+        const tpi = ts.timePointToIndex(${firstBox.leftTime});
+        const xByTpi = typeof tpi === 'number' ? ts.indexToCoordinate(tpi) : null;
+        const xByIdx = ts.indexToCoordinate(${firstBox.leftIndex});
+        return {
+          tpi,
+          expectedIdx: ${firstBox.leftIndex},
+          xByTpi,
+          xByIdx,
+          driftPx: (typeof xByTpi === 'number' && typeof xByIdx === 'number') ? Math.abs(xByTpi - xByIdx) : 999
+        };
+      })()`);
+      assert(
+        alignCheck.tpi === firstBox.leftIndex && alignCheck.driftPx < 0.05,
+        `${label}: X-axis drift detected! ${JSON.stringify(alignCheck)}`
+      );
+
+      const legendKey = (prim.legendValues || []).map((v) => `${v.label}:${v.value}`).join('|');
+      const hlKey = prim.labels
+        .filter((l) => l.text.includes('High') || l.text.includes('Low'))
+        .map((l) => `${l.text}@${l.yPrice.toFixed(3)}`)
+        .join('|');
+
+      return {
+        barsCount: data.bars.length,
+        legendKey,
+        hlKey,
+        topOb: {
+          leftTime: firstBox.leftTime,
+          topPrice: Number(firstBox.topPrice.toFixed(4)),
+          bottomPrice: Number(firstBox.bottomPrice.toFixed(4))
+        },
+        driftPx: alignCheck.driftPx
+      };
+    };
+
+    // Scenario A: Fresh 1h (60m) with EMA50 present
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('60'); })()`);
+    await sleep(1200);
+    const fresh60 = await computeAndVerifySmcOnLiveChart('Fresh 60m', '60');
+
+    // Capture 60m snapshot (with EMA50 + drawings) for persisted reload test
+    const snap60Resp = await evalPage(`window.sendToIframe('deplyze:chart-capture')`);
+    assert(snap60Resp?.snapshot, 'Failed to capture 60m snapshot for SMC reload test');
+    const snap60Json = JSON.stringify(snap60Resp.snapshot);
+
+    // Scenario B: Timeframe switch round-trip (60 -> 15 -> 60)
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('15'); })()`);
+    await sleep(1200);
+    const on15m = await computeAndVerifySmcOnLiveChart('Switched 15m', '15');
+    assert(on15m.barsCount >= 350, `Expected warmed 15m bars, got ${on15m.barsCount}`);
+
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('60'); })()`);
+    await sleep(1200);
+    const afterRoundTrip60 = await computeAndVerifySmcOnLiveChart('Round-trip 60m', '60');
+    assert(
+      afterRoundTrip60.legendKey === fresh60.legendKey,
+      `TF round-trip legend mismatch: fresh=${fresh60.legendKey} vs roundTrip=${afterRoundTrip60.legendKey}`
+    );
+    assert(
+      afterRoundTrip60.hlKey === fresh60.hlKey,
+      `TF round-trip Strong/Weak H/L mismatch: fresh=${fresh60.hlKey} vs roundTrip=${afterRoundTrip60.hlKey}`
+    );
+    assert(
+      JSON.stringify(afterRoundTrip60.topOb) === JSON.stringify(fresh60.topOb),
+      `TF round-trip OB mismatch: fresh=${JSON.stringify(fresh60.topOb)} vs roundTrip=${JSON.stringify(afterRoundTrip60.topOb)}`
+    );
+
+    // Scenario C: Persisted full page reload + restoreSnapshot (loadContent with EMA50) + warmup
+    tvSid = null;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/?reloaded-smc=1` }, pageSid);
+    await waitBridgeReady(1);
+    await sleep(600);
+    const restore60Resp = await evalPage(
+      `window.sendToIframe('deplyze:chart-restore', { snapshot: ${snap60Json}, options: { preserveCurrentTheme: true, targetSymbol: 'OANDA:XAUUSD', targetInterval: '60' } })`
+    );
+    assert(restore60Resp?.ok, `SMC reload restore failed: ${restore60Resp?.error}`);
+    await sleep(1400);
+    const afterReload60 = await computeAndVerifySmcOnLiveChart('Reloaded 60m', '60');
+    assert(
+      afterReload60.legendKey === fresh60.legendKey,
+      `Reload legend mismatch: fresh=${fresh60.legendKey} vs reloaded=${afterReload60.legendKey}`
+    );
+    assert(
+      afterReload60.hlKey === fresh60.hlKey,
+      `Reload Strong/Weak H/L mismatch: fresh=${fresh60.hlKey} vs reloaded=${afterReload60.hlKey}`
+    );
+    assert(
+      JSON.stringify(afterReload60.topOb) === JSON.stringify(fresh60.topOb),
+      `Reload OB mismatch: fresh=${JSON.stringify(fresh60.topOb)} vs reloaded=${JSON.stringify(afterReload60.topOb)}`
+    );
+
+    recordCheck(
+      'SMC parity (fresh vs 60->15->60 vs persisted reload + 0px X-drift)',
+      true,
+      `${fresh60.legendKey} · ${fresh60.hlKey} · drift=0px`
     );
 
     console.log(`\nALL ${checks.length} CHECKS PASSED.`);

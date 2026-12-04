@@ -67,6 +67,9 @@
     onCollapseExpandedPanel?: () => void;
     rangeAnalysisActive?: boolean;
     onToggleRangeAnalysis?: () => void;
+    indicatorsOpen?: boolean;
+    activeIndicatorsCount?: number;
+    onOpenIndicators?: () => void;
     pendingRangeAnalysis?: PendingRangeAnalysisRequest | null;
     onConsumePendingRangeAnalysis?: () => void;
     onGetAgentDeskSnapshot?: AgentHostCallbacks['getDeskSnapshot'];
@@ -98,6 +101,9 @@
     onCollapseExpandedPanel,
     rangeAnalysisActive = false,
     onToggleRangeAnalysis,
+    indicatorsOpen = false,
+    activeIndicatorsCount = 0,
+    onOpenIndicators,
     pendingRangeAnalysis = null,
     onConsumePendingRangeAnalysis,
     onGetAgentDeskSnapshot,
@@ -556,6 +562,35 @@
       <line x1="16.5" y1="4.25" x2="16.5" y2="15.75" />
       <path d="M10 6c.42 2.25 1.75 3.58 4 4-2.25.42-3.58 1.75-4 4-.42-2.25-1.75-3.58-4-4 2.25-.42 3.58-1.75 4-4Z" />
     </svg>
+  </button>
+
+  <button
+    class="rail-button radar-rail-btn"
+    class:active={indicatorsOpen}
+    type="button"
+    aria-label="Indicators"
+    title={activeIndicatorsCount > 0
+      ? `Indicators (${activeIndicatorsCount} active) · Alt+I`
+      : 'Indicators (Alt+I)'}
+    aria-pressed={indicatorsOpen}
+    onclick={() => onOpenIndicators?.()}
+  >
+    <svg viewBox="0 0 20 20" aria-hidden="true">
+      <!-- Left candle -->
+      <path d="M5.25 3.25v13.5" stroke-width="1.6" />
+      <rect x="3.75" y="7" width="3" height="6.25" rx="0.8" style="fill: currentColor; stroke: none;" />
+      <!-- Middle candle (muted, matching provided 3-bar icon) -->
+      <g style="opacity: 0.45;">
+        <path d="M10 4.75v12" stroke-width="1.6" />
+        <rect x="8.5" y="7.25" width="3" height="6.5" rx="0.8" style="fill: currentColor; stroke: none;" />
+      </g>
+      <!-- Right candle -->
+      <path d="M14.75 5.25v11.25" stroke-width="1.6" />
+      <rect x="13.25" y="5" width="3" height="7.5" rx="0.8" style="fill: currentColor; stroke: none;" />
+    </svg>
+    {#if activeIndicatorsCount > 0}
+      <span class="radar-alert-dot" aria-hidden="true"></span>
+    {/if}
   </button>
 
   <div class="rail-spacer" aria-hidden="true"></div>

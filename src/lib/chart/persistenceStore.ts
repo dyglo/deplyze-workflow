@@ -1,4 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { replacePaneIndicators } from '../indicators/store';
+import type { AppliedIndicatorInstance } from '../indicators/types';
 import { loadWorkspaceJson, saveWorkspaceJson } from '../workspace/storage';
 
 export interface CanonicalDrawingPoint {
@@ -101,12 +103,14 @@ export interface PersistedChartSnapshot {
   lineToolsDTO?: SerializedLineToolsDTO | null;
   studyTemplate?: Record<string, unknown> | null;
   canonical?: CanonicalChartObjects | null;
+  customIndicators?: AppliedIndicatorInstance[] | null;
 }
 
 export function snapshotHasCustomState(
   snapshot: PersistedChartSnapshot | null | undefined
 ): boolean {
   if (!snapshot) return false;
+  if (Array.isArray(snapshot.customIndicators) && snapshot.customIndicators.length > 0) return true;
   if (!snapshot.chartState && !snapshot.lineToolsDTO && !snapshot.studyTemplate) return false;
   if (snapshot.drawingsCount > 0 || snapshot.studiesCount > 0) return true;
   if (typeof snapshot.chartStyle === 'number' && snapshot.chartStyle !== 1) return true;
@@ -626,7 +630,8 @@ function parseSnapshot(raw: string): PersistedChartSnapshot | null {
       chartState: (parsed.chartState ?? {}) as Record<string, unknown>,
       lineToolsDTO: parsed.lineToolsDTO ?? null,
       studyTemplate: parsed.studyTemplate ?? null,
-      canonical: parsed.canonical ?? null
+      canonical: parsed.canonical ?? null,
+      customIndicators: Array.isArray(parsed.customIndicators) ? parsed.customIndicators : null
     };
   } catch {
     return null;
@@ -798,6 +803,9 @@ export async function restorePaneHistoryVersion(
     if (!restorer) return false;
     const ok = await restorer(snap);
     if (ok) {
+      if (Array.isArray(snap.customIndicators)) {
+        replacePaneIndicators(paneId, snap.customIndicators);
+      }
       await savePaneSnapshot(paneId, snap, { broadcastSync: false });
     }
     return ok;

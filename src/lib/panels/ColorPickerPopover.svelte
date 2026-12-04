@@ -198,7 +198,7 @@
     --cp-shadow: 0 14px 36px rgba(0, 0, 0, 0.7), 0 0 0 1px var(--dark-border-glass);
 
     position: fixed;
-    z-index: 200;
+    z-index: 320;
     width: 244px;
     padding: 12px;
     border-radius: 10px;

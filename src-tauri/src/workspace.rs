@@ -248,12 +248,17 @@ fn snapshot_has_custom_state(content: &str) -> bool {
     };
     let drawings = val.get("drawingsCount").and_then(|v| v.as_u64()).unwrap_or(0);
     let studies = val.get("studiesCount").and_then(|v| v.as_u64()).unwrap_or(0);
+    let custom_indicators = val
+        .get("customIndicators")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
     let style = val.get("chartStyle").and_then(|v| v.as_i64()).unwrap_or(1);
     let custom_scale = val
         .get("hasCustomScale")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    drawings > 0 || studies > 0 || style != 1 || custom_scale
+    drawings > 0 || studies > 0 || custom_indicators > 0 || style != 1 || custom_scale
 }
 
 fn append_chart_history_locked(hist_dir: &PathBuf, content: &str) {

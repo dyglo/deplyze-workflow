@@ -5,6 +5,7 @@
   import ChartAiLevelsOverlay from './chart/ChartAiLevelsOverlay.svelte';
   import ChartRangeAnalysisOverlay from './chart/ChartRangeAnalysisOverlay.svelte';
   import { getLayoutById, type LayoutId } from './chart/layouts';
+  import ChartIndicatorsLegend from './indicators/ChartIndicatorsLegend.svelte';
   import ChartTradeOverlay from './paper/ChartTradeOverlay.svelte';
   import type { PaperPosition } from './paper/types';
   import type { ChartSettings } from './settings/chartSettings';
@@ -51,7 +52,10 @@
   let paneLegendSlots = $state<Record<number, { top: number; left: number }>>({});
   // Plain Maps (NOT $state): updated from child $effect callbacks and never rendered in the
   // template, so mutating them must never feed back into ChartTradeOverlay's reactive graph.
+  const panePaperOffsets = new Map<number, number>();
+  const paneLegendHeights = new Map<number, number>();
   const paneDockOffsets = new Map<number, number>();
+  let panePaperOffsetState = $state<Record<number, number>>({});
   const pendingDockTimers = new Map<number, ReturnType<typeof setTimeout>>();
   const readyPanes = new Set<number>();
   const activeRangePanes = new Set<number>();
@@ -96,12 +100,13 @@
     }
   }
 
-  function handlePaneDockOffset(idx: number, offsetPx: number) {
-    if (paneDockOffsets.get(idx) === offsetPx && readyPanes.has(idx)) {
+  function syncCombinedPaneDockOffset(idx: number) {
+    const total = (panePaperOffsets.get(idx) ?? 0) + (paneLegendHeights.get(idx) ?? 0);
+    if (paneDockOffsets.get(idx) === total && readyPanes.has(idx)) {
       return;
     }
-    paneDockOffsets.set(idx, offsetPx);
-    postDockOffsetToPane(idx, offsetPx);
+    paneDockOffsets.set(idx, total);
+    postDockOffsetToPane(idx, total);
     clearPendingDockTimer(idx);
     if (!readyPanes.has(idx)) {
       const timer = setTimeout(() => {
@@ -110,6 +115,19 @@
       }, 500);
       pendingDockTimers.set(idx, timer);
     }
+  }
+
+  function handlePaneDockOffset(idx: number, offsetPx: number) {
+    if (panePaperOffsets.get(idx) !== offsetPx) {
+      panePaperOffsets.set(idx, offsetPx);
+      panePaperOffsetState = { ...panePaperOffsetState, [idx]: offsetPx };
+    }
+    syncCombinedPaneDockOffset(idx);
+  }
+
+  function handlePaneBuiltinLegendHeight(idx: number, heightPx: number) {
+    paneLegendHeights.set(idx, heightPx);
+    syncCombinedPaneDockOffset(idx);
   }
 
   onMount(() => {
@@ -252,6 +270,15 @@
         onDockOffsetChange={(px) => handlePaneDockOffset(idx, px)}
         onRequestClosePosition={(pos) => onRequestClosePosition?.(pos)}
         onRequestModifyPosition={(pos, field) => onRequestModifyPosition?.(pos, field)}
+      />
+
+      <ChartIndicatorsLegend
+        {theme}
+        paneId="{tabId}-slot-{idx}"
+        leftToolbarCollapsed={idx > 0}
+        legendSlot={paneLegendSlots[idx] ?? null}
+        topOffsetPx={panePaperOffsetState[idx] ?? 0}
+        onHeightChange={(h) => handlePaneBuiltinLegendHeight(idx, h)}
       />
 
       <ChartAiLevelsOverlay

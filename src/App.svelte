@@ -10,6 +10,17 @@
     hydrateChartPersistencePrefs,
     setActiveChartPaneId
   } from './lib/chart/persistenceStore';
+  import IndicatorsModal from './lib/indicators/IndicatorsModal.svelte';
+  import IndicatorSettingsModal from './lib/indicators/IndicatorSettingsModal.svelte';
+  import {
+    getPaneIndicators,
+    hydrateBuiltinIndicatorsFromWorkspace,
+    subscribeBuiltinIndicators
+  } from './lib/indicators/store';
+  import {
+    subscribeIndicatorModalCommands,
+    type IndicatorSettingsTarget
+  } from './lib/indicators/uiBus';
   import { normalizeSymbolInput } from './lib/watchlist/store';
   import type { ChartQuote } from './lib/Chart.svelte';
   import ChartGrid from './lib/ChartGrid.svelte';
@@ -88,6 +99,9 @@
   let chartSettings: ChartSettings = loadChartSettings();
   let tabsState: TabsState = loadTabsState();
   let settingsOpen = false;
+  let indicatorsModalPaneId: string | null = null;
+  let indicatorSettingsTarget: IndicatorSettingsTarget | null = null;
+  let builtinIndicatorsVersion = 0;
   let closedTabs: WorkspaceTab[] = [];
   let alertToasts: InAppAlertToast[] = [];
   let paperState: PaperLedgerState | null = null;
@@ -114,7 +128,10 @@
   $: activeGroup = getActiveGroup(tabsState);
   $: activeTab = getActiveTab(tabsState);
   $: activePaneIndex = activeTab.activePane ?? 0;
-  $: setActiveChartPaneId(`${activeTab.id}-slot-${activePaneIndex}`);
+  $: activePaneId = `${activeTab.id}-slot-${activePaneIndex}`;
+  $: setActiveChartPaneId(activePaneId);
+  $: activePaneIndicatorsCount =
+    builtinIndicatorsVersion >= 0 ? getPaneIndicators(activePaneId).length : 0;
   $: activePaneInterval = getPaneState(activeTab, activePaneIndex).interval || 'D';
   $: bottomDockVisible = Boolean(paperState?.connected || strategyState?.openStrategyId);
   $: bottomDockMode =
@@ -133,6 +150,33 @@
     const stopCloudSync = startCloudAutoSync();
 
     void hydrateChartPersistencePrefs();
+    void hydrateBuiltinIndicatorsFromWorkspace();
+
+    const unsubBuiltinInd = subscribeBuiltinIndicators(() => {
+      builtinIndicatorsVersion += 1;
+    });
+    const unsubIndModal = subscribeIndicatorModalCommands((cmd) => {
+      if (cmd.type === 'open-catalog') {
+        indicatorsModalPaneId = cmd.paneId || activePaneId;
+      } else if (cmd.type === 'open-settings') {
+        indicatorSettingsTarget = cmd.target;
+      }
+    });
+
+    const handleIndicatorShortcut = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'i') {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        indicatorsModalPaneId = indicatorsModalPaneId ? null : activePaneId;
+      }
+    };
+    window.addEventListener('keydown', handleIndicatorShortcut);
 
     let closeUnlisten: (() => void) | undefined;
     let closeHookCancelled = false;
@@ -260,9 +304,12 @@
       unsubPaper();
       unsubStrategy();
       unsubToasts();
+      unsubBuiltinInd();
+      unsubIndModal();
       window.clearInterval(notePurgeTimer);
       window.removeEventListener('keydown', handleGlobalUndoKey);
       window.removeEventListener('keydown', handleGlobalExpandEscape);
+      window.removeEventListener('keydown', handleIndicatorShortcut);
       cleanupMq?.();
     };
   });
@@ -947,12 +994,38 @@
         const tid = activeTab.id;
         rangeToggleSeqByTab = { ...rangeToggleSeqByTab, [tid]: (rangeToggleSeqByTab[tid] ?? 0) + 1 };
       }}
+      indicatorsOpen={Boolean(indicatorsModalPaneId)}
+      activeIndicatorsCount={activePaneIndicatorsCount}
+      onOpenIndicators={() => {
+        indicatorsModalPaneId = indicatorsModalPaneId ? null : activePaneId;
+      }}
       {pendingRangeAnalysis}
       onConsumePendingRangeAnalysis={() => (pendingRangeAnalysis = null)}
       onGetAgentDeskSnapshot={getAgentDeskSnapshot}
       onApplyAgentChartDesk={applyAgentChartDesk}
     />
   </div>
+
+  {#if indicatorsModalPaneId}
+    <IndicatorsModal
+      {theme}
+      paneId={indicatorsModalPaneId}
+      activeSymbol={getPaneState(activeTab, activePaneIndex).shortName}
+      onOpenSettings={(pid, iid) => {
+        indicatorSettingsTarget = { paneId: pid, instanceId: iid };
+      }}
+      onClose={() => (indicatorsModalPaneId = null)}
+    />
+  {/if}
+
+  {#if indicatorSettingsTarget}
+    <IndicatorSettingsModal
+      {theme}
+      paneId={indicatorSettingsTarget.paneId}
+      instanceId={indicatorSettingsTarget.instanceId}
+      onClose={() => (indicatorSettingsTarget = null)}
+    />
+  {/if}
 
   {#if paperModalMode}
     <TradeConnectModal

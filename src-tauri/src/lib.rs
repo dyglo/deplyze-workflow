@@ -157,10 +157,33 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
     }
 
     var subscribedModel = null;
+    var subscribedSeries = null;
+    var subscribedTimeScale = null;
+    var subscribedPriceScale = null;
+    var subscribedPane0 = null;
     var isRestoring = false;
     var restoreClearTimer = null;
     var objectsUpdateTimer = null;
+    var barsSyncTimer = null;
     var readyDispatched = false;
+    var lastBarsMeta = null;
+    var warmupAttemptsByKey = {};
+    var indicatorLayers = [];
+    var overlayLayersMeta = { symbol: '', interval: '' };
+    var overlayCanvas = null;
+    var overlayRafId = null;
+    var overlayLastPaintStats = {
+      layers: 0,
+      boxes: 0,
+      lines: 0,
+      plots: 0,
+      labels: 0,
+      markers: 0,
+      candleColors: 0,
+      canvasWidth: 0,
+      canvasHeight: 0,
+      belowTopCanvas: false
+    };
 
     function getGraph() {
       try {
@@ -261,10 +284,18 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
               sym = g.ms.symbol();
               ivl = g.ms.interval();
             } catch (_) {}
+            indicatorLayers = [];
+            overlayLayersMeta = { symbol: '', interval: '' };
+            lastBarsMeta = null;
+            warmupAttemptsByKey = {};
+            renderOverlayCanvasNow();
+            scheduleBarsSync(180, true);
             notify('onSymbolIntervalChanged', { symbol: sym, interval: ivl });
           });
         }
       } catch (_) {}
+
+      attachIndicatorDataAndViewportListeners(g);
 
       try {
         var uh = g.model.undoHistory && g.model.undoHistory();
@@ -281,6 +312,705 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
         }
       } catch (_) {}
     }
+
+    function attachIndicatorDataAndViewportListeners(g) {
+      if (!g) return;
+      try {
+        if (g.ms && subscribedSeries !== g.ms) {
+          subscribedSeries = g.ms;
+          if (typeof g.ms.dataUpdated === 'function') {
+            g.ms.dataUpdated().subscribe(null, function () {
+              scheduleBarsSync(75, false);
+              scheduleOverlayRender();
+            });
+          }
+        }
+      } catch (_) {}
+
+      try {
+        var ts = g.cm && typeof g.cm.timeScale === 'function' ? g.cm.timeScale() : null;
+        if (ts && subscribedTimeScale !== ts) {
+          subscribedTimeScale = ts;
+          if (typeof ts.onScroll === 'function') {
+            ts.onScroll().subscribe(null, scheduleOverlayRender);
+          }
+          if (typeof ts.barSpacingChanged === 'function') {
+            ts.barSpacingChanged().subscribe(null, scheduleOverlayRender);
+          }
+          if (typeof ts.visibleBarsStrictRangeChanged === 'function') {
+            ts.visibleBarsStrictRangeChanged().subscribe(null, scheduleOverlayRender);
+          } else if (typeof ts.onVisibleRangeChanged === 'function') {
+            ts.onVisibleRangeChanged().subscribe(null, scheduleOverlayRender);
+          }
+          if (typeof ts.rightOffsetChanged === 'function') {
+            ts.rightOffsetChanged().subscribe(null, scheduleOverlayRender);
+          }
+        }
+      } catch (_) {}
+
+      try {
+        var panes = g.model && typeof g.model.panes === 'function' ? g.model.panes() : [];
+        var pane0 = panes && panes[0] ? panes[0] : null;
+        if (pane0 && subscribedPane0 !== pane0) {
+          subscribedPane0 = pane0;
+          if (typeof pane0.onSizeChanged === 'function') {
+            pane0.onSizeChanged().subscribe(null, scheduleOverlayRender);
+          }
+        }
+        var ps = pane0 && typeof pane0.defaultPriceScale === 'function' ? pane0.defaultPriceScale() : null;
+        if (ps && subscribedPriceScale !== ps) {
+          subscribedPriceScale = ps;
+          if (typeof ps.priceRangeChanged === 'function') {
+            ps.priceRangeChanged().subscribe(null, scheduleOverlayRender);
+          }
+          if (typeof ps.modeChanged === 'function') {
+            ps.modeChanged().subscribe(null, scheduleOverlayRender);
+          }
+          if (typeof ps.internalHeightChanged === 'function') {
+            ps.internalHeightChanged().subscribe(null, scheduleOverlayRender);
+          }
+        }
+      } catch (_) {}
+    }
+
+    function expectedIntervalSeconds(ivl) {
+      var s = String(ivl || '').trim().toUpperCase();
+      if (!s) return 0;
+      if (/^\d+$/.test(s)) return Number(s) * 60;
+      if (/^\d+S$/.test(s)) return Number(s.slice(0, -1));
+      if (/^\d+H$/.test(s)) return Number(s.slice(0, -1)) * 3600;
+      if (s === 'D' || s === '1D') return 86400;
+      if (s === 'W' || s === '1W') return 604800;
+      if (s === 'M' || s === '1M') return 2592000;
+      return 0;
+    }
+
+    function measureBarStepSec(bars, firstIdx, lastIdx) {
+      var minDiff = Infinity;
+      var start = Math.max(firstIdx + 1, lastIdx - 12);
+      for (var i = start; i <= lastIdx; i++) {
+        var cur = bars.valueAt(i);
+        var prev = bars.valueAt(i - 1);
+        if (cur && prev && typeof cur[0] === 'number' && typeof prev[0] === 'number') {
+          var d = cur[0] - prev[0];
+          if (d > 0 && d < minDiff) minDiff = d;
+        }
+      }
+      return isFinite(minDiff) ? minDiff : 0;
+    }
+
+    function isIntervalBarMismatch(ivl, barStepSec) {
+      var expected = expectedIntervalSeconds(ivl);
+      if (expected <= 0 || barStepSec <= 0) return false;
+      // Reject stale bars from another timeframe (e.g. 15m=900s bars while interval already says 60=3600s)
+      if (barStepSec < expected * 0.5) return true;
+      if (expected <= 86400 && barStepSec > expected * 3.5) return true;
+      return false;
+    }
+
+    function extractSeriesBarsPayload(g, forceFull) {
+      if (!g || !g.ms || typeof g.ms.bars !== 'function') return null;
+      var bars = g.ms.bars();
+      if (!bars || typeof bars.size !== 'function' || bars.size() === 0) return null;
+      var firstIdx = typeof bars.firstIndex === 'function' ? bars.firstIndex() : null;
+      var lastIdx = typeof bars.lastIndex === 'function' ? bars.lastIndex() : null;
+      if (typeof firstIdx !== 'number' || typeof lastIdx !== 'number' || lastIdx < firstIdx) {
+        return null;
+      }
+
+      var sym = '';
+      var ivl = '';
+      try { sym = String(g.ms.symbol() || ''); } catch (_) {}
+      try { ivl = String(g.ms.interval() || ''); } catch (_) {}
+
+      var firstRow = bars.valueAt(firstIdx);
+      var lastRow = bars.valueAt(lastIdx);
+      if (!firstRow || !lastRow || typeof firstRow[0] !== 'number' || typeof lastRow[0] !== 'number') {
+        return null;
+      }
+      var firstTime = firstRow[0];
+      var lastTime = lastRow[0];
+      var barStepSec = measureBarStepSec(bars, firstIdx, lastIdx);
+      if (isIntervalBarMismatch(ivl, barStepSec)) {
+        return null;
+      }
+
+      var prevTailRow =
+        lastBarsMeta && typeof lastBarsMeta.lastIdx === 'number'
+          ? bars.valueAt(lastBarsMeta.lastIdx)
+          : null;
+      var tailTimeMatches = Boolean(
+        prevTailRow && lastBarsMeta && prevTailRow[0] === lastBarsMeta.lastTime
+      );
+
+      var canDelta =
+        !forceFull &&
+        lastBarsMeta &&
+        lastBarsMeta.symbol === sym &&
+        lastBarsMeta.interval === ivl &&
+        lastBarsMeta.firstIdx === firstIdx &&
+        lastBarsMeta.firstTime === firstTime &&
+        lastBarsMeta.barStepSec === barStepSec &&
+        lastIdx >= lastBarsMeta.lastIdx &&
+        lastIdx - lastBarsMeta.lastIdx <= 2 &&
+        bars.size() >= lastBarsMeta.count &&
+        bars.size() - lastBarsMeta.count <= 2 &&
+        tailTimeMatches;
+
+      var startIdx = canDelta ? Math.max(firstIdx, lastBarsMeta.lastIdx - 1) : firstIdx;
+      var tuples = [];
+      for (var idx = startIdx; idx <= lastIdx; idx++) {
+        var row = bars.valueAt(idx);
+        if (!row || row.length < 5) continue;
+        var t = row[0];
+        var o = row[1];
+        var h = row[2];
+        var l = row[3];
+        var c = row[4];
+        var v = row.length > 5 && typeof row[5] === 'number' && isFinite(row[5]) ? row[5] : 0;
+        if (
+          typeof t === 'number' && isFinite(t) &&
+          typeof o === 'number' && isFinite(o) &&
+          typeof h === 'number' && isFinite(h) &&
+          typeof l === 'number' && isFinite(l) &&
+          typeof c === 'number' && isFinite(c)
+        ) {
+          tuples.push([idx, t, o, h, l, c, v]);
+        }
+      }
+
+      lastBarsMeta = {
+        symbol: sym,
+        interval: ivl,
+        firstIdx: firstIdx,
+        lastIdx: lastIdx,
+        firstTime: firstTime,
+        lastTime: lastTime,
+        barStepSec: barStepSec,
+        count: bars.size()
+      };
+
+      return {
+        mode: canDelta ? 'delta' : 'full',
+        symbol: sym,
+        interval: ivl,
+        firstIdx: firstIdx,
+        lastIdx: lastIdx,
+        firstTime: firstTime,
+        lastTime: lastTime,
+        totalBars: bars.size(),
+        bars: tuples
+      };
+    }
+
+    function pushBarsSyncNow(forceFull) {
+      var g = getGraph();
+      if (!g) return;
+      attachIndicatorDataAndViewportListeners(g);
+      try {
+        var payload = extractSeriesBarsPayload(g, Boolean(forceFull));
+        if (payload && payload.bars.length > 0) {
+          window.parent.postMessage(
+            {
+              type: 'deplyze:chart-bars-sync',
+              mode: payload.mode,
+              symbol: payload.symbol,
+              interval: payload.interval,
+              firstIdx: payload.firstIdx,
+              lastIdx: payload.lastIdx,
+              totalBars: payload.totalBars,
+              bars: payload.bars
+            },
+            '*'
+          );
+        }
+      } catch (_) {}
+    }
+
+    function scheduleBarsSync(delayMs, forceFull) {
+      if (forceFull) {
+        if (barsSyncTimer !== null) {
+          window.clearTimeout(barsSyncTimer);
+          barsSyncTimer = null;
+        }
+        barsSyncTimer = window.setTimeout(function () {
+          barsSyncTimer = null;
+          pushBarsSyncNow(true);
+        }, typeof delayMs === 'number' ? delayMs : 60);
+        return;
+      }
+      if (barsSyncTimer !== null) return;
+      barsSyncTimer = window.setTimeout(function () {
+        barsSyncTimer = null;
+        pushBarsSyncNow(false);
+      }, typeof delayMs === 'number' ? delayMs : 75);
+    }
+
+    function requestBarsWarmup(g, minBars) {
+      if (!g || !g.ms || typeof g.ms.bars !== 'function') return false;
+      var target = typeof minBars === 'number' && isFinite(minBars) ? Math.min(2000, Math.max(0, Math.round(minBars))) : 0;
+      if (target <= 0) return false;
+      var bars = g.ms.bars();
+      var currentCount = bars && typeof bars.size === 'function' ? bars.size() : 0;
+      if (currentCount <= 0 || currentCount >= target) return false;
+      if (typeof g.ms.requestMoreData !== 'function') return false;
+      try {
+        if (typeof g.ms.requestMoreDataAvailable === 'function' && !g.ms.requestMoreDataAvailable()) {
+          return false;
+        }
+      } catch (_) {}
+
+      var key = String(g.ms.symbol() || '') + '|' + String(g.ms.interval() || '');
+      var attempts = warmupAttemptsByKey[key] || 0;
+      if (attempts >= 3) return false;
+      warmupAttemptsByKey[key] = attempts + 1;
+
+      var needed = Math.max(300, Math.min(1000, target - currentCount + 150));
+      try {
+        g.ms.requestMoreData(needed);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function ensureOverlayCanvas(g) {
+      if (!g || !g.cw || typeof g.cw.paneWidgets !== 'function') return null;
+      var pws = g.cw.paneWidgets();
+      var pw0 = pws && pws[0] ? pws[0] : null;
+      if (!pw0) return null;
+
+      var mainCanvas =
+        (pw0._canvasBinding && (pw0._canvasBinding.canvasElement || pw0._canvasBinding.canvas)) ||
+        (typeof pw0.canvas === 'function' ? pw0.canvas() : null) ||
+        null;
+      var topCanvas =
+        (pw0._topCanvasBinding && (pw0._topCanvasBinding.canvasElement || pw0._topCanvasBinding.canvas)) ||
+        (typeof pw0.topCanvas === 'function' ? pw0.topCanvas() : null) ||
+        null;
+      var parent =
+        (topCanvas && topCanvas.parentElement) ||
+        (mainCanvas && mainCanvas.parentElement) ||
+        pw0._div ||
+        null;
+      if (!parent) return null;
+
+      if ((!mainCanvas || !topCanvas) && parent.querySelectorAll) {
+        var tvCanvases = [];
+        var allC = parent.querySelectorAll('canvas');
+        for (var ci = 0; ci < allC.length; ci++) {
+          if (!allC[ci].hasAttribute('data-deplyze-indicators-canvas')) {
+            tvCanvases.push(allC[ci]);
+          }
+        }
+        if (!mainCanvas && tvCanvases.length >= 1) mainCanvas = tvCanvases[0];
+        if (!topCanvas && tvCanvases.length >= 2) topCanvas = tvCanvases[tvCanvases.length - 1];
+      }
+
+      if (!overlayCanvas) {
+        overlayCanvas = document.createElement('canvas');
+        overlayCanvas.setAttribute('data-deplyze-indicators-canvas', '1');
+        overlayCanvas.style.position = 'absolute';
+        overlayCanvas.style.top = '0';
+        overlayCanvas.style.left = '0';
+        overlayCanvas.style.width = '100%';
+        overlayCanvas.style.height = '100%';
+        overlayCanvas.style.pointerEvents = 'none';
+        overlayCanvas.style.background = 'transparent';
+      }
+
+      var belowTop = false;
+      if (topCanvas && topCanvas.parentElement === parent) {
+        if (overlayCanvas.parentElement !== parent || overlayCanvas.nextSibling !== topCanvas) {
+          parent.insertBefore(overlayCanvas, topCanvas);
+        }
+        belowTop = overlayCanvas.nextSibling === topCanvas;
+      } else if (overlayCanvas.parentElement !== parent) {
+        parent.appendChild(overlayCanvas);
+      }
+
+      var cssW = (mainCanvas && mainCanvas.clientWidth) || parent.clientWidth || 0;
+      var cssH = (mainCanvas && mainCanvas.clientHeight) || parent.clientHeight || 0;
+      return { canvas: overlayCanvas, cssW: cssW, cssH: cssH, belowTop: belowTop };
+    }
+
+    function labelFontForSize(sizeToken) {
+      var px = sizeToken === 'tiny' ? 10 : sizeToken === 'normal' ? 13 : 11.5;
+      return '600 ' + px + 'px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+    }
+
+    function applyLineDash(ctx, style) {
+      if (style === 'dashed') {
+        ctx.setLineDash([4, 4]);
+      } else if (style === 'dotted') {
+        ctx.setLineDash([1.5, 2.5]);
+      } else {
+        ctx.setLineDash([]);
+      }
+    }
+
+    function renderOverlayCanvasNow() {
+      overlayRafId = null;
+      var g = getGraph();
+      if (!g) return;
+      attachIndicatorDataAndViewportListeners(g);
+
+      var target = ensureOverlayCanvas(g);
+      if (!target || target.cssW < 10 || target.cssH < 10) return;
+
+      var canvas = target.canvas;
+      var cssW = target.cssW;
+      var cssH = target.cssH;
+      var dpr = Math.min(window.devicePixelRatio || 1, 3);
+      var backingW = Math.max(1, Math.round(cssW * dpr));
+      var backingH = Math.max(1, Math.round(cssH * dpr));
+      if (canvas.width !== backingW || canvas.height !== backingH) {
+        canvas.width = backingW;
+        canvas.height = backingH;
+      }
+
+      var ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      var stats = {
+        layers: 0,
+        boxes: 0,
+        lines: 0,
+        plots: 0,
+        labels: 0,
+        markers: 0,
+        candleColors: 0,
+        canvasWidth: cssW,
+        canvasHeight: cssH,
+        belowTopCanvas: target.belowTop
+      };
+
+      if (!Array.isArray(indicatorLayers) || indicatorLayers.length === 0) {
+        overlayLastPaintStats = stats;
+        return;
+      }
+
+      // Guard: refuse to paint layers computed for a different symbol/timeframe than currently active
+      var curSym = '';
+      var curIvl = '';
+      try { curSym = String(g.ms.symbol() || ''); } catch (_) {}
+      try { curIvl = String(g.ms.interval() || ''); } catch (_) {}
+      if (
+        (overlayLayersMeta.symbol && curSym && overlayLayersMeta.symbol !== curSym) ||
+        (overlayLayersMeta.interval && curIvl && overlayLayersMeta.interval !== curIvl)
+      ) {
+        overlayLastPaintStats = stats;
+        return;
+      }
+
+      var ts = g.cm && typeof g.cm.timeScale === 'function' ? g.cm.timeScale() : null;
+      var panes = g.model && typeof g.model.panes === 'function' ? g.model.panes() : [];
+      var pane0 = panes && panes[0] ? panes[0] : null;
+      var ps = pane0 && typeof pane0.defaultPriceScale === 'function' ? pane0.defaultPriceScale() : null;
+      if (!ts || !ps || typeof ts.indexToCoordinate !== 'function' || typeof ps.priceToCoordinate !== 'function') {
+        overlayLastPaintStats = stats;
+        return;
+      }
+
+      var firstVal = null;
+      try {
+        firstVal = typeof g.ms.firstValue === 'function' ? g.ms.firstValue() : null;
+      } catch (_) {}
+      var bars = typeof g.ms.bars === 'function' ? g.ms.bars() : null;
+      var lastIdx = bars && typeof bars.lastIndex === 'function' ? bars.lastIndex() : null;
+      var lastIdxCoord = typeof lastIdx === 'number' ? ts.indexToCoordinate(lastIdx) : null;
+      var barSpacing = typeof ts.barSpacing === 'function' ? ts.barSpacing() : 6;
+      var hasTpi = typeof ts.timePointToIndex === 'function';
+
+      function xOf(barIndex, barTime) {
+        if (hasTpi && typeof barTime === 'number' && isFinite(barTime) && barTime > 0) {
+          try {
+            var resolvedIdx = ts.timePointToIndex(barTime);
+            if (typeof resolvedIdx === 'number' && isFinite(resolvedIdx)) {
+              var rx = ts.indexToCoordinate(resolvedIdx);
+              if (typeof rx === 'number' && isFinite(rx)) return rx;
+            }
+          } catch (_) {}
+        }
+        if (typeof barIndex !== 'number' || !isFinite(barIndex)) return NaN;
+        var x = ts.indexToCoordinate(barIndex);
+        if (typeof x === 'number' && isFinite(x)) return x;
+        if (typeof lastIdx === 'number' && typeof lastIdxCoord === 'number' && isFinite(lastIdxCoord)) {
+          return lastIdxCoord + (barIndex - lastIdx) * barSpacing;
+        }
+        return NaN;
+      }
+
+      function yOf(price) {
+        if (typeof price !== 'number' || !isFinite(price)) return NaN;
+        var y = ps.priceToCoordinate(price, firstVal);
+        return typeof y === 'number' && isFinite(y) ? y : NaN;
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cssW, cssH);
+      ctx.clip();
+
+      for (var li = 0; li < indicatorLayers.length; li++) {
+        var layer = indicatorLayers[li];
+        if (!layer || layer.visible === false || !layer.primitives) continue;
+        var prim = layer.primitives;
+        stats.layers += 1;
+
+        // 1. Optional trend-colored candle overlay (when Color Candles is enabled)
+        if (Array.isArray(prim.candleColors) && prim.candleColors.length > 0) {
+          var bodyW = Math.max(1, Math.floor(barSpacing * 0.72));
+          if (bodyW > 2 && bodyW % 2 === 0) bodyW -= 1;
+          var halfW = Math.floor(bodyW / 2);
+          for (var ci = 0; ci < prim.candleColors.length; ci++) {
+            var cc = prim.candleColors[ci];
+            var cx = xOf(cc.xIndex, cc.xTime);
+            if (!isFinite(cx) || cx < -bodyW - 4 || cx > cssW + bodyW + 4) continue;
+            var yh = yOf(cc.high);
+            var yl = yOf(cc.low);
+            var yo = yOf(cc.open);
+            var yc = yOf(cc.close);
+            if (!isFinite(yh) || !isFinite(yl) || !isFinite(yo) || !isFinite(yc)) continue;
+            var rx = Math.round(cx);
+            ctx.strokeStyle = cc.color;
+            ctx.fillStyle = cc.color;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.moveTo(rx + 0.5, Math.round(yh));
+            ctx.lineTo(rx + 0.5, Math.round(yl));
+            ctx.stroke();
+            var bTop = Math.min(yo, yc);
+            var bH = Math.max(1, Math.abs(yc - yo));
+            ctx.fillRect(rx - halfW, Math.round(bTop), bodyW, Math.round(bH));
+            stats.candleColors += 1;
+          }
+        }
+
+        // 2. Boxes (Order Blocks, Premium/Discount/Equilibrium zones)
+        if (Array.isArray(prim.boxes)) {
+          for (var bi = 0; bi < prim.boxes.length; bi++) {
+            var b = prim.boxes[bi];
+            var bx1 = xOf(b.leftIndex, b.leftTime);
+            var bx2 = b.extendRight ? cssW : xOf(b.rightIndex, b.rightTime);
+            var byTop = yOf(b.topPrice);
+            var byBot = yOf(b.bottomPrice);
+            if (!isFinite(bx1) || !isFinite(bx2) || !isFinite(byTop) || !isFinite(byBot)) continue;
+            var left = Math.min(bx1, bx2);
+            var right = Math.max(bx1, bx2);
+            if (right < 0 || left > cssW) continue;
+            var top = Math.min(byTop, byBot);
+            var bot = Math.max(byTop, byBot);
+            if (bot < 0 || top > cssH) continue;
+            var cLeft = Math.max(-2, left);
+            var cRight = Math.min(cssW + 2, right);
+            var cTop = Math.max(-2, top);
+            var cBot = Math.min(cssH + 2, bot);
+            var w = Math.max(1, cRight - cLeft);
+            var h = Math.max(1, cBot - cTop);
+
+            if (b.fillColor) {
+              ctx.fillStyle = b.fillColor;
+              ctx.fillRect(cLeft, cTop, w, h);
+            }
+            if (b.borderColor) {
+              ctx.strokeStyle = b.borderColor;
+              ctx.lineWidth = typeof b.borderWidth === 'number' && b.borderWidth > 0 ? b.borderWidth : 1;
+              ctx.setLineDash([]);
+              ctx.strokeRect(Math.round(cLeft) + 0.5, Math.round(cTop) + 0.5, Math.max(1, Math.round(w) - 1), Math.max(1, Math.round(h) - 1));
+            }
+            stats.boxes += 1;
+          }
+        }
+
+        // 3. Continuous Plots
+        if (Array.isArray(prim.plots)) {
+          for (var pi = 0; pi < prim.plots.length; pi++) {
+            var pl = prim.plots[pi];
+            if (!pl || !Array.isArray(pl.points) || pl.points.length < 2) continue;
+            ctx.strokeStyle = pl.color || '#FAFAFA';
+            ctx.lineWidth = typeof pl.width === 'number' ? pl.width : 1.5;
+            applyLineDash(ctx, pl.style || 'solid');
+            ctx.beginPath();
+            var started = false;
+            for (var pti = 0; pti < pl.points.length; pti++) {
+              var pt = pl.points[pti];
+              var px = xOf(pt.xIndex, pt.xTime);
+              var py = yOf(pt.price);
+              if (!isFinite(px) || !isFinite(py)) {
+                started = false;
+                continue;
+              }
+              if (!started) {
+                ctx.moveTo(px, py);
+                started = true;
+              } else {
+                ctx.lineTo(px, py);
+              }
+            }
+            ctx.stroke();
+            stats.plots += 1;
+          }
+        }
+
+        // 4. Lines (BOS/CHoCH, Strong/Weak High/Low)
+        if (Array.isArray(prim.lines)) {
+          for (var lni = 0; lni < prim.lines.length; lni++) {
+            var ln = prim.lines[lni];
+            var lx1 = xOf(ln.x1Index, ln.x1Time);
+            var lx2 = ln.extendRight ? cssW : xOf(ln.x2Index, ln.x2Time);
+            var ly1 = yOf(ln.y1Price);
+            var ly2 = yOf(ln.y2Price);
+            if (!isFinite(lx1) || !isFinite(lx2) || !isFinite(ly1) || !isFinite(ly2)) continue;
+            if (Math.max(lx1, lx2) < -4 || Math.min(lx1, lx2) > cssW + 4) continue;
+            if (Math.max(ly1, ly2) < -4 || Math.min(ly1, ly2) > cssH + 4) continue;
+
+            ctx.strokeStyle = ln.color || '#FAFAFA';
+            ctx.lineWidth = typeof ln.width === 'number' ? ln.width : 1;
+            applyLineDash(ctx, ln.style || 'solid');
+            ctx.beginPath();
+            if (Math.abs(ly1 - ly2) < 0.25) {
+              var crispY = Math.round(ly1) + 0.5;
+              ctx.moveTo(Math.max(-4, lx1), crispY);
+              ctx.lineTo(Math.min(cssW + 4, lx2), crispY);
+            } else {
+              ctx.moveTo(lx1, ly1);
+              ctx.lineTo(lx2, ly2);
+            }
+            ctx.stroke();
+            stats.lines += 1;
+          }
+        }
+
+        // 5. Markers
+        if (Array.isArray(prim.markers)) {
+          ctx.setLineDash([]);
+          for (var mi = 0; mi < prim.markers.length; mi++) {
+            var mk = prim.markers[mi];
+            var mx = xOf(mk.xIndex, mk.xTime);
+            var my = yOf(mk.yPrice);
+            if (!isFinite(mx) || !isFinite(my) || mx < -10 || mx > cssW + 10 || my < -10 || my > cssH + 10) continue;
+            var r = typeof mk.size === 'number' ? mk.size : 3.5;
+            ctx.fillStyle = mk.color || '#FAFAFA';
+            ctx.beginPath();
+            if (mk.shape === 'triangleUp') {
+              ctx.moveTo(mx, my - r);
+              ctx.lineTo(mx - r, my + r);
+              ctx.lineTo(mx + r, my + r);
+              ctx.closePath();
+            } else if (mk.shape === 'triangleDown') {
+              ctx.moveTo(mx, my + r);
+              ctx.lineTo(mx - r, my - r);
+              ctx.lineTo(mx + r, my - r);
+              ctx.closePath();
+            } else if (mk.shape === 'diamond') {
+              ctx.moveTo(mx, my - r);
+              ctx.lineTo(mx + r, my);
+              ctx.lineTo(mx, my + r);
+              ctx.lineTo(mx - r, my);
+              ctx.closePath();
+            } else {
+              ctx.arc(mx, my, r, 0, Math.PI * 2);
+            }
+            ctx.fill();
+            stats.markers += 1;
+          }
+        }
+
+        // 6. Labels (BOS, CHoCH, Strong/Weak High/Low, HH/LH/LL/HL, Premium/Discount/Equilibrium)
+        if (Array.isArray(prim.labels)) {
+          ctx.setLineDash([]);
+          for (var lbi = 0; lbi < prim.labels.length; lbi++) {
+            var lb = prim.labels[lbi];
+            if (!lb || !lb.text) continue;
+            var tx = xOf(lb.xIndex, lb.xTime);
+            var ty = yOf(lb.yPrice);
+            if (!isFinite(tx) || !isFinite(ty)) continue;
+            if (ty < -20 || ty > cssH + 20) continue;
+
+            ctx.font = labelFontForSize(lb.size);
+            var metrics = ctx.measureText(lb.text);
+            var textW = metrics.width;
+
+            var anchor = lb.anchor || 'above';
+            var drawX = tx;
+            var drawY = ty;
+            if (anchor === 'above') {
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'bottom';
+              drawY = ty - 3;
+              // Keep right-extended labels (like Strong/Weak High) inside visible right edge
+              if (tx > cssW - textW * 0.5 - 6 && tx <= cssW + 240) {
+                ctx.textAlign = 'right';
+                drawX = cssW - 6;
+              }
+            } else if (anchor === 'below') {
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'top';
+              drawY = ty + 3;
+              if (tx > cssW - textW * 0.5 - 6 && tx <= cssW + 240) {
+                ctx.textAlign = 'right';
+                drawX = cssW - 6;
+              }
+            } else if (anchor === 'right') {
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'middle';
+              drawX = tx + 5;
+              if (drawX + textW > cssW - 4 && tx <= cssW + 240) {
+                ctx.textAlign = 'right';
+                drawX = cssW - 6;
+              }
+            } else if (anchor === 'left') {
+              ctx.textAlign = 'right';
+              ctx.textBaseline = 'middle';
+              drawX = tx - 5;
+            } else {
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+            }
+
+            if (drawX + textW < -20 || drawX - textW > cssW + 20) continue;
+
+            if (lb.bgColor) {
+              var padX = 4;
+              var boxH = lb.size === 'tiny' ? 14 : 16;
+              var boxX =
+                ctx.textAlign === 'center'
+                  ? drawX - textW / 2 - padX
+                  : ctx.textAlign === 'right'
+                    ? drawX - textW - padX
+                    : drawX - padX;
+              var boxY =
+                ctx.textBaseline === 'bottom'
+                  ? drawY - boxH
+                  : ctx.textBaseline === 'top'
+                    ? drawY
+                    : drawY - boxH / 2;
+              ctx.fillStyle = lb.bgColor;
+              ctx.fillRect(boxX, boxY, textW + padX * 2, boxH);
+            }
+
+            ctx.fillStyle = lb.color || '#FAFAFA';
+            ctx.fillText(lb.text, drawX, drawY);
+            stats.labels += 1;
+          }
+        }
+      }
+
+      ctx.restore();
+      overlayLastPaintStats = stats;
+    }
+
+    function scheduleOverlayRender() {
+      if (overlayRafId !== null) return;
+      overlayRafId = window.requestAnimationFrame(renderOverlayCanvasNow);
+    }
+
+    window.addEventListener('resize', scheduleOverlayRender);
 
     function stripSeriesStyle(overrides) {
       if (!overrides || typeof overrides !== 'object') return null;
@@ -749,6 +1479,11 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
       }
 
       isRestoring = true;
+      indicatorLayers = [];
+      overlayLayersMeta = { symbol: '', interval: '' };
+      lastBarsMeta = null;
+      warmupAttemptsByKey = {};
+      renderOverlayCanvasNow();
       if (restoreClearTimer !== null) {
         window.clearTimeout(restoreClearTimer);
         restoreClearTimer = null;
@@ -857,8 +1592,12 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
         if (updated) {
           attachEvents(updated);
         }
+        lastBarsMeta = null;
+        warmupAttemptsByKey = {};
         scheduleClearRestoring(3000);
         scheduleObjectsUpdate(900);
+        scheduleBarsSync(650, true);
+        scheduleOverlayRender();
         return { ok: true, restorePath: restorePath };
       } catch (err) {
         scheduleClearRestoring(200);
@@ -996,6 +1735,11 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
       if (!dto) return { ok: true, skipped: true };
 
       isRestoring = true;
+      indicatorLayers = [];
+      overlayLayersMeta = { symbol: '', interval: '' };
+      lastBarsMeta = null;
+      warmupAttemptsByKey = {};
+      renderOverlayCanvasNow();
       if (restoreClearTimer !== null) {
         window.clearTimeout(restoreClearTimer);
         restoreClearTimer = null;
@@ -1019,6 +1763,11 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
       }
 
       isRestoring = true;
+      indicatorLayers = [];
+      overlayLayersMeta = { symbol: '', interval: '' };
+      lastBarsMeta = null;
+      warmupAttemptsByKey = {};
+      renderOverlayCanvasNow();
       if (restoreClearTimer !== null) {
         window.clearTimeout(restoreClearTimer);
         restoreClearTimer = null;
@@ -1337,6 +2086,92 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
             '*'
           );
         }
+      } else if (d.type === 'deplyze:chart-bars-request') {
+        try {
+          var gBars = getGraph();
+          if (!gBars) {
+            window.parent.postMessage(
+              { type: 'deplyze:chart-bars-result', requestId: d.requestId, ok: false, error: 'Chart graph not ready' },
+              '*'
+            );
+          } else {
+            attachIndicatorDataAndViewportListeners(gBars);
+            var warmupRequested = requestBarsWarmup(gBars, d.minBars);
+            var barsPayload = extractSeriesBarsPayload(gBars, true);
+            window.parent.postMessage(
+              {
+                type: 'deplyze:chart-bars-result',
+                requestId: d.requestId,
+                ok: true,
+                warmupRequested: warmupRequested,
+                payload: barsPayload
+              },
+              '*'
+            );
+          }
+        } catch (err) {
+          window.parent.postMessage(
+            { type: 'deplyze:chart-bars-result', requestId: d.requestId, ok: false, error: String(err) },
+            '*'
+          );
+        }
+      } else if (d.type === 'deplyze:chart-render-layers') {
+        try {
+          indicatorLayers = Array.isArray(d.layers) ? d.layers : [];
+          overlayLayersMeta = {
+            symbol: typeof d.symbol === 'string' ? d.symbol : '',
+            interval: typeof d.interval === 'string' ? d.interval : ''
+          };
+          renderOverlayCanvasNow();
+          if (typeof d.requestId === 'number') {
+            window.parent.postMessage(
+              {
+                type: 'deplyze:chart-render-result',
+                requestId: d.requestId,
+                ok: true,
+                stats: overlayLastPaintStats
+              },
+              '*'
+            );
+          }
+        } catch (err) {
+          if (typeof d.requestId === 'number') {
+            window.parent.postMessage(
+              { type: 'deplyze:chart-render-result', requestId: d.requestId, ok: false, error: String(err) },
+              '*'
+            );
+          }
+        }
+      } else if (d.type === 'deplyze:chart-overlay-inspect') {
+        try {
+          var gOv = getGraph();
+          var tsOv = gOv && gOv.cm && typeof gOv.cm.timeScale === 'function' ? gOv.cm.timeScale() : null;
+          var panesOv = gOv && gOv.model && typeof gOv.model.panes === 'function' ? gOv.model.panes() : [];
+          var psOv = panesOv && panesOv[0] && typeof panesOv[0].defaultPriceScale === 'function' ? panesOv[0].defaultPriceScale() : null;
+          var barsOv = gOv && gOv.ms && typeof gOv.ms.bars === 'function' ? gOv.ms.bars() : null;
+          window.parent.postMessage(
+            {
+              type: 'deplyze:chart-overlay-inspect-result',
+              requestId: d.requestId,
+              ok: true,
+              info: {
+                hasChartWidgetCollection: Boolean(window.chartWidgetCollection),
+                hasMainSeriesBars: Boolean(barsOv && typeof barsOv.size === 'function' && barsOv.size() > 0),
+                hasIndexToCoordinate: Boolean(tsOv && typeof tsOv.indexToCoordinate === 'function'),
+                hasPriceToCoordinate: Boolean(psOv && typeof psOv.priceToCoordinate === 'function'),
+                barsCount: barsOv && typeof barsOv.size === 'function' ? barsOv.size() : 0,
+                overlayCanvasMounted: Boolean(overlayCanvas && overlayCanvas.isConnected),
+                stats: overlayLastPaintStats
+              }
+            },
+            '*'
+          );
+        } catch (err) {
+          window.parent.postMessage(
+            { type: 'deplyze:chart-overlay-inspect-result', requestId: d.requestId, ok: false, error: String(err) },
+            '*'
+          );
+        }
       } else if (d.type === 'deplyze:chart-inspect') {
         try {
           window.parent.postMessage(
@@ -1372,12 +2207,16 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
                 hasRestoreState: typeof g.cm.restoreState === 'function',
                 hasSynchronizer: Boolean(getSynchronizer(g)),
                 hasApplyTheme: typeof g.cwc.applyTheme === 'function',
-                hasApplyOverrides: typeof g.cwc.applyOverrides === 'function'
+                hasApplyOverrides: typeof g.cwc.applyOverrides === 'function',
+                hasMainSeriesBars: Boolean(g.ms && typeof g.ms.bars === 'function'),
+                hasIndexToCoordinate: Boolean(g.cm && typeof g.cm.timeScale === 'function' && typeof g.cm.timeScale().indexToCoordinate === 'function'),
+                hasPriceToCoordinate: Boolean(g.model && g.model.panes()[0] && typeof g.model.panes()[0].defaultPriceScale === 'function' && typeof g.model.panes()[0].defaultPriceScale().priceToCoordinate === 'function')
               }
             },
             '*'
           );
           pushObjectsUpdateNow();
+          pushBarsSyncNow(true);
         } catch (_) {}
         return;
       }

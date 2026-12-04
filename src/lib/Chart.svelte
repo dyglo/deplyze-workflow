@@ -83,6 +83,16 @@
     type PersistedChartSnapshot,
     type SerializedLineToolsDTO
   } from './chart/persistenceStore';
+  import {
+    computePaneIndicatorLayers,
+    getRequiredWarmupBars
+  } from './indicators/engine';
+  import {
+    getPaneIndicators,
+    subscribeBuiltinIndicators,
+    updatePaneIndicatorLegendValues
+  } from './indicators/store';
+  import type { AppliedIndicatorInstance, OhlcvBar } from './indicators/types';
   import { loadTradingView, type TvWidgetInstance } from './chart/tvLoader';
   import { toRgba, type ChartSettings } from './settings/chartSettings';
 
@@ -382,6 +392,13 @@
     let lastSavedFingerprint = '';
     let reqSeq = 0;
     let widgetInstance: TvWidgetInstance | null = null;
+    let syncedBars: OhlcvBar[] = [];
+    let syncedBarsSymbol = '';
+    let syncedBarsInterval = '';
+    let syncedBarsFirstIdx = 0;
+    let lastWarmupKey = '';
+    let warmupGen = 0;
+    let activeBuiltinInstances: AppliedIndicatorInstance[] = getPaneIndicators(currentPaneId);
 
     const pendingBridgeReqs = new Map<
       number,
@@ -449,12 +466,197 @@
 
     function computeFingerprint(snap: PersistedChartSnapshot): string {
       let stateLen = 0;
+      let customIndLen = 0;
       try {
         stateLen = JSON.stringify(snap.chartState).length;
       } catch {
         stateLen = 0;
       }
-      return `${snap.symbol}|${snap.interval}|${snap.drawingsCount}|${snap.studiesCount}|${snap.chartStyle ?? ''}|${snap.hasCustomScale ? 1 : 0}|${stateLen}`;
+      try {
+        customIndLen = snap.customIndicators ? JSON.stringify(snap.customIndicators).length : 0;
+      } catch {
+        customIndLen = 0;
+      }
+      return `${snap.symbol}|${snap.interval}|${snap.drawingsCount}|${snap.studiesCount}|${snap.chartStyle ?? ''}|${snap.hasCustomScale ? 1 : 0}|${stateLen}|${customIndLen}`;
+    }
+
+    type RawBarTuple = [number, number, number, number, number, number, number?];
+    type IncomingBarsPayload = {
+      mode?: string;
+      symbol?: string;
+      interval?: string;
+      firstIdx?: number;
+      lastIdx?: number;
+      bars?: RawBarTuple[];
+    };
+
+    function resetSyncedBarsBuffer() {
+      syncedBars = [];
+      syncedBarsSymbol = '';
+      syncedBarsInterval = '';
+      syncedBarsFirstIdx = 0;
+      lastWarmupKey = '';
+      warmupGen += 1;
+    }
+
+    function applyIncomingBarsPayload(payload: IncomingBarsPayload | null | undefined): boolean {
+      if (!payload || !Array.isArray(payload.bars) || payload.bars.length === 0) return false;
+      const nextSym = typeof payload.symbol === 'string' ? payload.symbol : syncedBarsSymbol;
+      const nextIvl = typeof payload.interval === 'string' ? payload.interval : syncedBarsInterval;
+      const symOrIvlChanged = nextSym !== syncedBarsSymbol || nextIvl !== syncedBarsInterval;
+      const firstIdxShifted =
+        typeof payload.firstIdx === 'number' &&
+        syncedBars.length > 0 &&
+        payload.firstIdx !== syncedBarsFirstIdx;
+
+      const isFull =
+        payload.mode !== 'delta' ||
+        syncedBars.length === 0 ||
+        symOrIvlChanged ||
+        firstIdxShifted;
+
+      if (symOrIvlChanged) {
+        lastWarmupKey = '';
+        warmupGen += 1;
+      }
+
+      if (isFull) {
+        // Build clean, sorted, timestamp-deduplicated OHLCV bar array
+        const byTime = new Map<number, OhlcvBar>();
+        for (let i = 0; i < payload.bars.length; i++) {
+          const r = payload.bars[i];
+          const bar: OhlcvBar = {
+            tvBarIndex: r[0],
+            time: r[1],
+            open: r[2],
+            high: r[3],
+            low: r[4],
+            close: r[5],
+            volume: typeof r[6] === 'number' ? r[6] : 0
+          };
+          byTime.set(bar.time, bar);
+        }
+        const next = Array.from(byTime.values()).sort((a, b) => a.tvBarIndex - b.tvBarIndex);
+        // If TradingView reset bars (e.g. after loadContent or TF switch), allow fresh warmup!
+        if (next.length < syncedBars.length) {
+          lastWarmupKey = '';
+          warmupGen += 1;
+        }
+        syncedBars = next;
+        syncedBarsSymbol = nextSym;
+        syncedBarsInterval = nextIvl;
+        syncedBarsFirstIdx = next.length > 0 ? next[0].tvBarIndex : 0;
+        return true;
+      }
+
+      // Fast O(1) tail delta merge keyed by tvBarIndex
+      for (let i = 0; i < payload.bars.length; i++) {
+        const r = payload.bars[i];
+        const bar: OhlcvBar = {
+          tvBarIndex: r[0],
+          time: r[1],
+          open: r[2],
+          high: r[3],
+          low: r[4],
+          close: r[5],
+          volume: typeof r[6] === 'number' ? r[6] : 0
+        };
+        let replaced = false;
+        for (let k = syncedBars.length - 1; k >= Math.max(0, syncedBars.length - 8); k--) {
+          if (syncedBars[k].tvBarIndex === bar.tvBarIndex || syncedBars[k].time === bar.time) {
+            syncedBars[k] = bar;
+            replaced = true;
+            break;
+          }
+          if (syncedBars[k].tvBarIndex < bar.tvBarIndex) {
+            break;
+          }
+        }
+        if (!replaced) {
+          if (syncedBars.length === 0 || bar.tvBarIndex > syncedBars[syncedBars.length - 1].tvBarIndex) {
+            syncedBars.push(bar);
+          }
+        }
+      }
+      return true;
+    }
+
+    function requestBarsIfNeeded(force = false) {
+      if (cancelled || !bridgeReady || !hasRestored) return;
+      const minBars = getRequiredWarmupBars(activeBuiltinInstances);
+      const hasVisible = activeBuiltinInstances.some((inst) => inst.visible);
+      if (!hasVisible) return;
+      if (!force && syncedBars.length >= Math.max(1, minBars)) return;
+
+      const key = `${warmupGen}|${syncedBarsSymbol || mountedSymbol}|${syncedBarsInterval || mountedInterval}|${minBars}|${syncedBars.length === 0 ? 'init' : 'warm'}`;
+      if (!force && key === lastWarmupKey) return;
+      lastWarmupKey = key;
+
+      void sendBridgeRequest<{ ok?: boolean; payload?: IncomingBarsPayload }>(
+        'deplyze:chart-bars-request',
+        { minBars },
+        4000
+      )
+        .then((res) => {
+          if (cancelled || !res?.ok) return;
+          if (applyIncomingBarsPayload(res.payload)) {
+            recomputeAndPushIndicators();
+          }
+        })
+        .catch(() => {
+          // non-fatal transient bars request error
+        });
+    }
+
+    function recomputeAndPushIndicators() {
+      if (cancelled || !bridgeReady) return;
+      const win = getIframeWindow();
+      if (!win) return;
+
+      const visibleInstances = activeBuiltinInstances.filter((inst) => inst.visible);
+      if (visibleInstances.length === 0) {
+        updatePaneIndicatorLegendValues(currentPaneId, {});
+        try {
+          win.postMessage(
+            {
+              type: 'deplyze:chart-render-layers',
+              symbol: syncedBarsSymbol || mountedSymbol,
+              interval: syncedBarsInterval || mountedInterval,
+              layers: []
+            },
+            '*'
+          );
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (!hasRestored) return;
+
+      requestBarsIfNeeded(false);
+      if (syncedBars.length === 0) return;
+
+      const curTheme = untrack(() => theme);
+      const computed = computePaneIndicatorLayers(syncedBars, activeBuiltinInstances, {
+        symbol: syncedBarsSymbol || mountedSymbol,
+        interval: syncedBarsInterval || mountedInterval,
+        theme: curTheme
+      });
+      updatePaneIndicatorLegendValues(currentPaneId, computed.legendValuesByInstance);
+      try {
+        win.postMessage(
+          {
+            type: 'deplyze:chart-render-layers',
+            symbol: syncedBarsSymbol,
+            interval: syncedBarsInterval,
+            layers: computed.layers
+          },
+          '*'
+        );
+      } catch {
+        // ignore cross-origin post errors during teardown
+      }
     }
 
     async function captureAndSave(reason: string): Promise<void> {
@@ -480,6 +682,10 @@
         }
 
         const snap = resp.snapshot;
+        const paneBuiltins = getPaneIndicators(currentPaneId);
+        if (paneBuiltins.length > 0) {
+          snap.customIndicators = paneBuiltins;
+        }
         const hasCustom = snapshotHasCustomState(snap);
 
         if (hadExistingNonEmptySnapshot && !hadUserMutationAfterRestore && !hasCustom) {
@@ -577,6 +783,10 @@
         if (!cancelled) {
           hadUserMutationAfterRestore = false;
           hasRestored = true;
+          // After initial chart restore settles, force a clean bar snapshot + warmup request
+          // so post-loadContent charts expand identically to fresh charts.
+          resetSyncedBarsBuffer();
+          requestBarsIfNeeded(true);
         }
       }
     }
@@ -655,6 +865,10 @@
         }
       }
     );
+    const unsubscribeBuiltins = subscribeBuiltinIndicators(() => {
+      activeBuiltinInstances = getPaneIndicators(currentPaneId);
+      recomputeAndPushIndicators();
+    });
 
     function sendQuoteSubscribe() {
       const win = getIframeWindow();
@@ -716,6 +930,12 @@
               typeof bridgeMsg.buildTime === 'string' ? bridgeMsg.buildTime : null
             );
             void restoreSavedState();
+            return;
+          }
+          if (bridgeMsg.type === 'deplyze:chart-bars-sync') {
+            if (applyIncomingBarsPayload(bridgeMsg as unknown as IncomingBarsPayload)) {
+              recomputeAndPushIndicators();
+            }
             return;
           }
           if (bridgeMsg.type === 'deplyze:chart-bridge-error') {
@@ -881,6 +1101,7 @@
       unregisterObjectHandler();
       unregisterRestoreHandler();
       unregisterSyncReceiver();
+      unsubscribeBuiltins();
       unregisterConnectedPane(currentPaneId);
       clearSaveTimers();
       for (const req of pendingBridgeReqs.values()) {
