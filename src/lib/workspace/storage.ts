@@ -2,6 +2,20 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 
 const DEFAULT_API_BASE = 'https://deplyze-workflow-api.onrender.com';
 
+let restoreInProgress = false;
+
+export function beginWorkspaceRestore(): void {
+  restoreInProgress = true;
+}
+
+export function endWorkspaceRestore(): void {
+  restoreInProgress = false;
+}
+
+export function isWorkspaceRestoring(): boolean {
+  return restoreInProgress;
+}
+
 export function getApiBaseUrl(): string {
   const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
   const configured = metaEnv?.VITE_API_BASE_URL?.trim();
@@ -35,6 +49,9 @@ export async function loadWorkspaceJson<T>(key: string, fallback: T): Promise<T>
 }
 
 export async function saveWorkspaceJson<T>(key: string, value: T): Promise<void> {
+  if (restoreInProgress && key !== 'cloud') {
+    return;
+  }
   const serialized = JSON.stringify(value, null, 2);
   if (isTauri()) {
     try {

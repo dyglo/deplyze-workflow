@@ -1498,12 +1498,15 @@ pub fn run() {
             workspace::chart_state_history_load,
             workspace::notify_desktop,
             cloud::cloud_workspace_stats,
+            cloud::cloud_detect_onedrive,
+            cloud::cloud_inspect_folder_backup,
             cloud::cloud_pick_folder,
             cloud::cloud_sync_to_folder,
             cloud::cloud_restore_from_folder,
             cloud::cloud_export_zip,
             cloud::cloud_import_zip,
             cloud::cloud_save_text_export,
+            cloud::journal_export_bundle_zip,
             cloud::cloud_read_image_base64,
         ])
         .run(tauri::generate_context!())

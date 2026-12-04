@@ -12,15 +12,20 @@
     addCustomSetupType,
     clearJournalDayOverride,
     deletePlaybookEntry,
+    getGradesForStrategy,
+    inferGradeTone,
+    isImageReferencedByPlaybook,
     setJournalDayOverride,
     upsertPlaybookEntry,
+    type GradeDefinition,
     type JournalDayOverride,
     type JournalDayStatus,
     type JournalDirection,
     type JournalTimeframeScreenshots,
     type PlaybookEntry,
     type PlaybookGrade,
-    type PlaybookOutcome
+    type PlaybookOutcome,
+    type PlaybookState
   } from '../playbook/store';
   import SymbolIcon from '../watchlist/SymbolIcon.svelte';
   import { makeWorkspaceId } from '../workspace/storage';
@@ -43,8 +48,10 @@
     dayOverride?: JournalDayOverride;
     initialTradeId: string | null; // null = create new trade or edit first if none specified
     allSetupTypes: string[];
+    playbookState: PlaybookState;
     imagesDir: string;
     activeSymbol: string;
+    onConfigureGrades?: (strategyName: string) => void;
     onClose: () => void;
   }
 
@@ -56,14 +63,14 @@
     dayOverride = undefined,
     initialTradeId,
     allSetupTypes,
+    playbookState,
     imagesDir,
     activeSymbol,
+    onConfigureGrades,
     onClose
   }: Props = $props();
 
   type SlotKey = 'htf' | 'mtf' | 'ltf';
-
-  const GRADES: PlaybookGrade[] = ['A+', 'B', 'Mistake'];
 
   let modalStatus = $state<JournalDayStatus>('traded');
   let selectedTradeId = $state<string | null>(null);
@@ -108,6 +115,27 @@
   });
 
   const rr = $derived(computeRiskReward(entryStr, slStr, tpStr, direction));
+
+  const strategyGrades = $derived(getGradesForStrategy(playbookState, setupType));
+
+  const displayGrades = $derived.by((): (GradeDefinition & { legacy?: boolean })[] => {
+    const list: (GradeDefinition & { legacy?: boolean })[] = strategyGrades.map((g) => ({ ...g }));
+    const cur = grade.trim();
+    if (cur && !list.some((g) => g.label.toLowerCase() === cur.toLowerCase())) {
+      list.push({
+        id: `legacy-${cur}`,
+        label: cur,
+        description: 'Preserved grade from existing entry',
+        tone: inferGradeTone(cur),
+        legacy: true
+      });
+    }
+    return list;
+  });
+
+  const activeGradeDef = $derived(
+    displayGrades.find((g) => g.label.toLowerCase() === grade.trim().toLowerCase()) ?? null
+  );
 
   const chartCount = $derived(
     [draftSlots.htf, draftSlots.mtf, draftSlots.ltf].filter(Boolean).length
@@ -180,7 +208,7 @@
     tradesStr = '1';
     winRateStr = '100';
     setupType = allSetupTypes[0] || DEFAULT_SETUP_TYPES[0];
-    grade = 'A+';
+    grade = getGradesForStrategy(playbookState, setupType)[0]?.label ?? 'A+';
     notesStr = '';
     draftSlots = { htf: null, mtf: null, ltf: null };
     sourceKind = 'manual';
@@ -318,7 +346,12 @@
   function removeSlot(slotKey: SlotKey) {
     const existing = draftSlots[slotKey];
     draftSlots = { ...draftSlots, [slotKey]: null };
-    if (existing && sourceKind !== 'note' && !sourceNoteId) {
+    if (
+      existing &&
+      sourceKind !== 'note' &&
+      !sourceNoteId &&
+      !isImageReferencedByPlaybook(existing.filename, selectedTradeId ?? undefined)
+    ) {
       void deleteImageFile(existing.filename).catch(() => {
         // ignore
       });
@@ -819,21 +852,37 @@
               </div>
 
               <div class="grade-col">
-                <span class="f-lbl">Grade</span>
-                <div class="grade-seg">
-                  {#each GRADES as g (g)}
+                <div class="grade-lbl-row">
+                  <span class="f-lbl">Grade</span>
+                  {#if onConfigureGrades}
                     <button
                       type="button"
-                      class="grade-btn"
-                      class:active={grade === g}
-                      class:aplus={g === 'A+'}
-                      class:mistake={g === 'Mistake'}
-                      onclick={() => (grade = g)}
+                      class="grade-cfg-link"
+                      title="Configure grades for {setupType || 'this strategy'}"
+                      onclick={() => onConfigureGrades(setupType)}
                     >
-                      {g}
+                      Configure
+                    </button>
+                  {/if}
+                </div>
+                <div class="grade-seg">
+                  {#each displayGrades as g (g.id)}
+                    {@const tone = g.tone ?? inferGradeTone(g.label)}
+                    <button
+                      type="button"
+                      class="grade-btn tone-{tone}"
+                      class:active={grade.toLowerCase() === g.label.toLowerCase()}
+                      class:legacy={Boolean(g.legacy)}
+                      title={g.description || g.label}
+                      onclick={() => (grade = g.label)}
+                    >
+                      {g.label}
                     </button>
                   {/each}
                 </div>
+                {#if activeGradeDef?.description}
+                  <div class="grade-desc-hint">{activeGradeDef.description}</div>
+                {/if}
               </div>
             </div>
 
@@ -1565,18 +1614,46 @@
     cursor: pointer;
   }
 
+  .grade-lbl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .grade-cfg-link {
+    border: 0;
+    background: transparent;
+    color: var(--m-muted);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    padding: 0;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .grade-cfg-link:hover {
+    color: var(--m-text);
+  }
+
   .grade-seg {
-    height: 36px;
+    min-height: 36px;
     padding: 3px;
     border-radius: 10px;
     background: var(--m-inp-bg);
     border: 1px solid var(--m-border);
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     gap: 3px;
   }
 
   .grade-btn {
+    flex: 1 1 auto;
+    min-width: 34px;
+    min-height: 28px;
+    padding: 0 7px;
     border: 0;
     border-radius: 7px;
     background: transparent;
@@ -1585,6 +1662,11 @@
     font-size: 11px;
     font-weight: 600;
     cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .grade-btn.legacy {
+    border: 1px dashed var(--m-border);
   }
 
   .grade-btn.active {
@@ -1592,22 +1674,47 @@
     color: var(--m-cta-fg);
   }
 
-  .grade-btn.active.aplus {
+  .grade-btn.active.tone-emerald {
     background: rgba(16, 185, 129, 0.22);
     color: #34d399;
   }
 
-  .grade-btn.active.mistake {
+  .grade-btn.active.tone-blue {
+    background: rgba(59, 130, 246, 0.22);
+    color: #60a5fa;
+  }
+
+  .grade-btn.active.tone-amber {
+    background: rgba(245, 158, 11, 0.22);
+    color: #fbbf24;
+  }
+
+  .grade-btn.active.tone-rose {
     background: rgba(244, 63, 94, 0.22);
     color: #fb7185;
   }
 
-  .modal-backdrop.light .grade-btn.active.aplus {
+  .modal-backdrop.light .grade-btn.active.tone-emerald {
     color: #059669;
   }
 
-  .modal-backdrop.light .grade-btn.active.mistake {
+  .modal-backdrop.light .grade-btn.active.tone-blue {
+    color: #2563eb;
+  }
+
+  .modal-backdrop.light .grade-btn.active.tone-amber {
+    color: #d97706;
+  }
+
+  .modal-backdrop.light .grade-btn.active.tone-rose {
     color: #e11d48;
+  }
+
+  .grade-desc-hint {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--m-muted);
+    line-height: 1.35;
   }
 
   .f-textarea {

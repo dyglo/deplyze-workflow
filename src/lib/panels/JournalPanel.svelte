@@ -8,6 +8,7 @@
     aggregateDaySummary,
     cleanChartSymbol,
     collectEntryAttachments,
+    computeGradeBreakdown,
     computeRiskReward,
     computeSetupBreakdown,
     formatIsoDate,
@@ -16,14 +17,20 @@
     isJournalTradeEntry,
     type JournalDaySummary
   } from '../journal/helpers';
+  import ExportJournalModal from '../journal/ExportJournalModal.svelte';
+  import GradeConfigModal from '../journal/GradeConfigModal.svelte';
   import LogTradeModal from '../journal/LogTradeModal.svelte';
   import { getImageUrl, getImagesDir } from '../notes/api';
   import { formatShortDate, todayNairobiIso, type NoteAttachment } from '../notes/types';
   import {
     computePlaybookEdge,
     deletePlaybookEntry,
+    findGradeDefinition,
     formatRMultiple,
+    getAllKnownGradeLabels,
     getAllSetupTypes,
+    getGradeTone,
+    hasCustomGradesForStrategy,
     subscribePlaybook,
     type PlaybookEntry,
     type PlaybookState
@@ -55,7 +62,6 @@
 
   type SourceScope = 'live' | 'paper' | 'all';
   type WideTab = 'trades' | 'stats' | 'notes';
-  type LedgerFilter = 'all' | 'aplus' | 'mistakes' | 'symbol';
 
   function parseTodayParts(): { year: number; month: number; day: number } {
     const iso = todayNairobiIso();
@@ -83,12 +89,16 @@
 
   // Wide mode Playbook tables state
   let wideTab = $state<WideTab>('trades');
-  let ledgerFilter = $state<LedgerFilter>('all');
+  let gradeFilter = $state<string>('all');
+  let symbolOnlyFilter = $state(false);
   let setupFilter = $state<string>('all');
   let searchQuery = $state('');
+  let selectedTradeIds = $state<string[]>([]);
 
   // Modal & Lightbox state
   let modalState = $state<{ dateIso: string; initialTradeId: string | null } | null>(null);
+  let exportModalOpen = $state(false);
+  let gradeConfigStrategy = $state<string | null>(null);
   let lightboxState = $state<{ attachments: NoteAttachment[]; index: number; label: string } | null>(
     null
   );
@@ -254,14 +264,22 @@
   });
 
   // Wide mode Playbook ledger & stats
+  const knownGradeLabels = $derived(
+    getAllKnownGradeLabels(playbookState, scopedTradeEntries, setupFilter)
+  );
+
   const filteredLedgerTrades = $derived.by(() => {
     const q = searchQuery.trim().toLowerCase();
     return scopedTradeEntries
       .filter((e) => {
-        if (ledgerFilter === 'aplus' && e.grade !== 'A+') return false;
-        if (ledgerFilter === 'mistakes' && e.grade !== 'Mistake') return false;
         if (
-          ledgerFilter === 'symbol' &&
+          gradeFilter !== 'all' &&
+          e.grade.trim().toLowerCase() !== gradeFilter.trim().toLowerCase()
+        ) {
+          return false;
+        }
+        if (
+          symbolOnlyFilter &&
           cleanChartSymbol(e.symbol) !== cleanChartSymbol(activeSymbol)
         ) {
           return false;
@@ -274,6 +292,7 @@
             e.symbol.toLowerCase().includes(q) ||
             e.title.toLowerCase().includes(q) ||
             e.setupType.toLowerCase().includes(q) ||
+            e.grade.toLowerCase().includes(q) ||
             e.notes.toLowerCase().includes(q) ||
             e.date.includes(q);
           if (!hit) return false;
@@ -284,6 +303,43 @@
   });
 
   const setupBreakdown = $derived(computeSetupBreakdown(scopedTradeEntries));
+  const gradeBreakdown = $derived(
+    computeGradeBreakdown(scopedTradeEntries, playbookState, setupFilter)
+  );
+
+  const currentMonthPrefix = $derived(
+    `${year}-${String(month + 1).padStart(2, '0')}-`
+  );
+  const currentMonthEntries = $derived(
+    scopedEntries.filter((e) => e.date.startsWith(currentMonthPrefix))
+  );
+  const selectedIdSet = $derived(new Set(selectedTradeIds));
+  const selectedExportEntries = $derived(
+    scopedEntries.filter((e) => selectedIdSet.has(e.id))
+  );
+  const allFilteredSelected = $derived(
+    filteredLedgerTrades.length > 0 &&
+      filteredLedgerTrades.every((t) => selectedIdSet.has(t.id))
+  );
+
+  function toggleSelectTrade(id: string) {
+    if (selectedIdSet.has(id)) {
+      selectedTradeIds = selectedTradeIds.filter((x) => x !== id);
+    } else {
+      selectedTradeIds = [...selectedTradeIds, id];
+    }
+  }
+
+  function toggleSelectAllFiltered() {
+    if (allFilteredSelected) {
+      const visible = new Set(filteredLedgerTrades.map((t) => t.id));
+      selectedTradeIds = selectedTradeIds.filter((id) => !visible.has(id));
+    } else {
+      const next = new Set(selectedTradeIds);
+      for (const t of filteredLedgerTrades) next.add(t.id);
+      selectedTradeIds = Array.from(next);
+    }
+  }
 
   const allTimeNetPnl = $derived(
     Math.round(
@@ -352,7 +408,7 @@
   }
 
   function handleWindowKeyDown(e: KeyboardEvent) {
-    if (modalState || lightboxState) return;
+    if (modalState || lightboxState || exportModalOpen || gradeConfigStrategy !== null) return;
     const target = e.target as HTMLElement | null;
     if (target) {
       const tag = target.tagName;
@@ -523,6 +579,18 @@
 
           <button
             class="audit-btn"
+            type="button"
+            disabled={scopedEntries.length === 0}
+            title="Export journal entries & screenshots"
+            onclick={() => (exportModalOpen = true)}
+          >
+            {selectedExportEntries.length > 0
+              ? `Export (${selectedExportEntries.length})`
+              : 'Export'}
+          </button>
+
+          <button
+            class="audit-btn"
             class:active={auditOpen}
             type="button"
             disabled={auditLoading || liveEntries.length === 0}
@@ -647,6 +715,15 @@
               </button>
 
               {#if !fullscreen}
+                <button
+                  type="button"
+                  class="util-btn"
+                  title="Export journal entries & screenshots"
+                  disabled={scopedEntries.length === 0}
+                  onclick={() => (exportModalOpen = true)}
+                >
+                  Export
+                </button>
                 <button
                   type="button"
                   class="rail-log-btn"
@@ -851,6 +928,8 @@
           {:else}
             {#each selectedSummary.trades as tr (tr.id)}
               {@const atts = collectEntryAttachments(tr)}
+              {@const gTone = getGradeTone(playbookState, tr.grade, tr.setupType)}
+              {@const gDesc = findGradeDefinition(playbookState, tr.grade, tr.setupType)?.description}
               <div class="day-card">
                 <div class="dc-top">
                   <div class="dc-sym">
@@ -861,7 +940,10 @@
                         {tr.direction === 'long' ? 'Long' : 'Short'}
                       </span>
                     {/if}
-                    <span class="grade-tag" class:aplus={tr.grade === 'A+'} class:mistake={tr.grade === 'Mistake'}>
+                    <span
+                      class="grade-tag tone-{gTone}"
+                      title={gDesc || tr.grade}
+                    >
                       {tr.grade}
                     </span>
                     {#if tr.simulated}
@@ -1045,34 +1127,57 @@
 
           {#if wideTab === 'trades'}
             <div class="grade-filter-row">
-              <button
-                type="button"
-                class:active={ledgerFilter === 'all'}
-                onclick={() => (ledgerFilter = 'all')}
-              >
-                All
-              </button>
-              <button
-                type="button"
-                class:active={ledgerFilter === 'aplus'}
-                onclick={() => (ledgerFilter = 'aplus')}
-              >
-                A+ Setups
-              </button>
-              <button
-                type="button"
-                class:active={ledgerFilter === 'mistakes'}
-                onclick={() => (ledgerFilter = 'mistakes')}
-              >
-                Mistakes
-              </button>
-              <button
-                type="button"
-                class:active={ledgerFilter === 'symbol'}
-                onclick={() => (ledgerFilter = 'symbol')}
-              >
-                {activeSymbol || 'XAUUSD'}
-              </button>
+              <div class="gf-pills">
+                <button
+                  type="button"
+                  class:active={gradeFilter === 'all'}
+                  onclick={() => (gradeFilter = 'all')}
+                >
+                  All
+                </button>
+                {#each knownGradeLabels as gl (gl)}
+                  {@const gDef = findGradeDefinition(
+                    playbookState,
+                    gl,
+                    setupFilter !== 'all' ? setupFilter : undefined
+                  )}
+                  <button
+                    type="button"
+                    class:active={gradeFilter.toLowerCase() === gl.toLowerCase()}
+                    title={gDef?.description || `Filter grade ${gl}`}
+                    onclick={() => (gradeFilter = gradeFilter.toLowerCase() === gl.toLowerCase() ? 'all' : gl)}
+                  >
+                    {gl}
+                  </button>
+                {/each}
+                <span class="gf-sep"></span>
+                <button
+                  type="button"
+                  class:active={symbolOnlyFilter}
+                  onclick={() => (symbolOnlyFilter = !symbolOnlyFilter)}
+                >
+                  {activeSymbol || 'XAUUSD'}
+                </button>
+              </div>
+              <div class="gf-right">
+                {#if selectedExportEntries.length > 0}
+                  <button
+                    type="button"
+                    class="gf-sel-clear"
+                    onclick={() => (selectedTradeIds = [])}
+                  >
+                    Clear {selectedExportEntries.length} selected
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  class="gf-cfg-btn"
+                  title="Configure grades per strategy"
+                  onclick={() => (gradeConfigStrategy = setupFilter !== 'all' ? setupFilter : '')}
+                >
+                  Grades
+                </button>
+              </div>
             </div>
 
             <div class="table-wrap">
@@ -1084,6 +1189,14 @@
                 <table class="jr-table tabular">
                   <thead>
                     <tr>
+                      <th class="chk-col">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all filtered trades"
+                          checked={allFilteredSelected}
+                          onchange={toggleSelectAllFiltered}
+                        />
+                      </th>
                       <th>Date</th>
                       <th>Asset</th>
                       <th>Dir</th>
@@ -1097,10 +1210,23 @@
                   <tbody>
                     {#each filteredLedgerTrades as tr (tr.id)}
                       {@const chartCnt = collectEntryAttachments(tr).length}
+                      {@const trTone = getGradeTone(playbookState, tr.grade, tr.setupType)}
+                      {@const trDesc = findGradeDefinition(playbookState, tr.grade, tr.setupType)?.description}
                       <tr
                         class:selected-row={tr.date === selectedDateIso}
                         onclick={() => jumpToDate(tr.date)}
                       >
+                        <td
+                          class="chk-col"
+                          onclick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            aria-label="Select {tr.symbol} trade on {tr.date}"
+                            checked={selectedIdSet.has(tr.id)}
+                            onchange={() => toggleSelectTrade(tr.id)}
+                          />
+                        </td>
                         <td class="mono dim">{tr.date}</td>
                         <td>
                           <div class="tbl-sym">
@@ -1126,9 +1252,8 @@
                           <div class="tbl-setup">
                             <span>{tr.setupType || '—'}</span>
                             <span
-                              class="grade-tag"
-                              class:aplus={tr.grade === 'A+'}
-                              class:mistake={tr.grade === 'Mistake'}
+                              class="grade-tag tone-{trTone}"
+                              title={trDesc || tr.grade}
                             >
                               {tr.grade}
                             </span>
@@ -1163,9 +1288,84 @@
               {/if}
             </div>
           {:else if wideTab === 'stats'}
-            <div class="table-wrap">
+            <div class="table-wrap stats-stack">
+              <div class="stats-sec-head">
+                <div class="ssh-left">
+                  <span class="ssh-title">Performance by Grade</span>
+                  <select class="wt-select" bind:value={setupFilter}>
+                    <option value="all">All strategies</option>
+                    {#each allSetupTypes as st (st)}
+                      <option value={st}>{st}</option>
+                    {/each}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  class="tbl-act"
+                  onclick={() => (gradeConfigStrategy = setupFilter !== 'all' ? setupFilter : '')}
+                >
+                  Configure Grades
+                </button>
+              </div>
+
+              {#if gradeBreakdown.length === 0}
+                <div class="table-empty compact">No graded trades for this selection yet.</div>
+              {:else}
+                <table class="jr-table tabular">
+                  <thead>
+                    <tr>
+                      <th>Grade</th>
+                      <th>Meaning</th>
+                      <th class="num">Trades</th>
+                      <th class="num">W / L</th>
+                      <th class="num">Win Rate</th>
+                      <th class="num">Total R</th>
+                      <th class="num">Net P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each gradeBreakdown as row (row.grade)}
+                      <tr
+                        onclick={() => {
+                          gradeFilter = row.grade;
+                          wideTab = 'trades';
+                        }}
+                      >
+                        <td>
+                          <span class="grade-tag tone-{row.tone}">{row.grade}</span>
+                        </td>
+                        <td class="dim grade-desc-cell">{row.description || '—'}</td>
+                        <td class="num">{row.count}</td>
+                        <td class="num dim">{row.wins}W / {row.losses}L</td>
+                        <td class="num">
+                          {row.winRatePct !== null ? `${row.winRatePct}%` : '—'}
+                        </td>
+                        <td
+                          class="num mono"
+                          class:pos={(row.totalR ?? 0) > 0}
+                          class:neg={(row.totalR ?? 0) < 0}
+                        >
+                          {row.totalR !== null ? formatRMultiple(row.totalR) : '—'}
+                        </td>
+                        <td
+                          class="num bold"
+                          class:pos={row.netPnl > 0}
+                          class:neg={row.netPnl < 0}
+                        >
+                          {formatJournalPnl(row.netPnl)}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              {/if}
+
+              <div class="stats-sec-head second">
+                <span class="ssh-title">Performance by Strategy / Setup</span>
+              </div>
+
               {#if setupBreakdown.length === 0}
-                <div class="table-empty">Log trades with setup types to populate Playbook stats.</div>
+                <div class="table-empty compact">Log trades with setup types to populate Playbook stats.</div>
               {:else}
                 <table class="jr-table tabular">
                   <thead>
@@ -1183,10 +1383,18 @@
                       <tr
                         onclick={() => {
                           setupFilter = row.setupType;
+                          gradeFilter = 'all';
                           wideTab = 'trades';
                         }}
                       >
-                        <td><strong>{row.setupType}</strong></td>
+                        <td>
+                          <div class="tbl-setup">
+                            <strong>{row.setupType}</strong>
+                            {#if hasCustomGradesForStrategy(playbookState, row.setupType)}
+                              <span class="custom-grd-pill">Custom grades</span>
+                            {/if}
+                          </div>
+                        </td>
                         <td class="num">{row.count}</td>
                         <td class="num dim">{row.wins}W / {row.losses}L</td>
                         <td class="num">
@@ -1294,9 +1502,34 @@
     dayOverride={playbookState.dayOverrides?.[modalState.dateIso]}
     initialTradeId={modalState.initialTradeId}
     {allSetupTypes}
+    {playbookState}
     {imagesDir}
     {activeSymbol}
+    onConfigureGrades={(st) => (gradeConfigStrategy = st)}
     onClose={() => (modalState = null)}
+  />
+{/if}
+
+{#if exportModalOpen}
+  <ExportJournalModal
+    {theme}
+    state={playbookState}
+    allEntries={scopedEntries}
+    filteredEntries={filteredLedgerTrades}
+    selectedEntries={selectedExportEntries}
+    monthEntries={currentMonthEntries}
+    monthLabel={`${MONTH_NAMES[month]} ${year}`}
+    onClose={() => (exportModalOpen = false)}
+  />
+{/if}
+
+{#if gradeConfigStrategy !== null}
+  <GradeConfigModal
+    {theme}
+    state={playbookState}
+    {allSetupTypes}
+    initialStrategy={gradeConfigStrategy}
+    onClose={() => (gradeConfigStrategy = null)}
   />
 {/if}
 
@@ -2143,14 +2376,45 @@
     color: var(--jr-muted);
   }
 
-  .grade-tag.aplus {
+  .grade-tag.tone-emerald {
     background: rgba(16, 185, 129, 0.16);
     color: var(--jr-pos);
   }
 
-  .grade-tag.mistake {
+  .grade-tag.tone-blue {
+    background: rgba(59, 130, 246, 0.16);
+    color: #60a5fa;
+  }
+
+  .grade-tag.tone-amber {
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
+  }
+
+  .grade-tag.tone-rose {
     background: rgba(244, 63, 94, 0.16);
     color: var(--jr-neg);
+  }
+
+  .journal-root.light .grade-tag.tone-blue {
+    color: #2563eb;
+  }
+
+  .journal-root.light .grade-tag.tone-amber {
+    color: #b45309;
+  }
+
+  .custom-grd-pill {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(41, 98, 255, 0.14);
+    color: #60a5fa;
+  }
+
+  .journal-root.light .custom-grd-pill {
+    color: #2563eb;
   }
 
   .sim-tag {
@@ -2236,7 +2500,24 @@
     border-bottom: 1px solid var(--jr-border);
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .gf-pills,
+  .gf-right {
+    display: flex;
+    align-items: center;
     gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .gf-sep {
+    width: 1px;
+    height: 14px;
+    background: var(--jr-border);
+    margin: 0 2px;
   }
 
   .grade-filter-row button {
@@ -2257,6 +2538,64 @@
     color: var(--jr-bg);
     border-color: transparent;
     font-weight: 600;
+  }
+
+  .gf-sel-clear {
+    border-style: dashed !important;
+  }
+
+  .chk-col {
+    width: 28px;
+    padding-right: 0 !important;
+  }
+
+  .chk-col input {
+    cursor: pointer;
+    accent-color: #2962ff;
+  }
+
+  .stats-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .stats-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 18px 2px;
+  }
+
+  .stats-sec-head.second {
+    padding-top: 14px;
+    border-top: 1px solid var(--jr-border);
+  }
+
+  .ssh-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .ssh-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--jr-muted);
+  }
+
+  .grade-desc-cell {
+    max-width: 220px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .table-empty.compact {
+    padding: 18px;
   }
 
   .table-wrap,

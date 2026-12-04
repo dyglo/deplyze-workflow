@@ -15,20 +15,25 @@
   } from '../chart/persistenceStore';
   import {
     defaultCloudPrefs,
+    detectOneDrive,
     exportBackupZip,
     exportWeeklyReview,
     formatBytes,
     getWorkspaceStats,
     importBackupZip,
+    inspectFolderBackup,
     loadCloudPrefs,
     pickSyncFolder,
     restoreFromFolder,
     saveCloudPrefs,
     syncToFolder,
     type CloudPrefs,
+    type FolderBackupInfo,
+    type OneDriveDetection,
     type ReviewRangeId,
     type WorkspaceStats
   } from '../cloud/api';
+  import { beginWorkspaceRestore, endWorkspaceRestore } from '../workspace/storage';
   import {
     cloneChartSettings,
     toRgba,
@@ -116,6 +121,8 @@
   let backupBusy = $state<string | null>(null);
   let backupNotice = $state<{ kind: 'ok' | 'err'; text: string } | null>(null);
   let pendingRestore = $state<'folder' | 'zip' | null>(null);
+  let oneDriveInfo = $state<OneDriveDetection | null>(null);
+  let folderBackupInfo = $state<FolderBackupInfo | null>(null);
 
   async function refreshChartHistory() {
     try {
@@ -139,14 +146,21 @@
     if (backupLoaded) return;
     backupLoaded = true;
     try {
-      const [prefs, stats] = await Promise.all([
+      const [prefs, stats, od] = await Promise.all([
         loadCloudPrefs(),
         getWorkspaceStats(),
+        detectOneDrive(),
         refreshSavedPanesCount(),
         refreshChartHistory()
       ]);
       cloudPrefs = prefs;
       backupStats = stats;
+      oneDriveInfo = od;
+      if (prefs.syncFolder.trim()) {
+        folderBackupInfo = await inspectFolderBackup(prefs.syncFolder.trim());
+      } else if (od?.backupInfo) {
+        folderBackupInfo = od.backupInfo;
+      }
     } catch {
       // ignore
     }
@@ -218,14 +232,75 @@
     await saveCloudPrefs(next);
   }
 
+  async function handleConnectFolder(folderPath: string, enableAutoSync = false) {
+    const inspected = await inspectFolderBackup(folderPath);
+    folderBackupInfo = inspected;
+    const localEmpty = backupStats.playbookCount === 0 && backupStats.notesCount === 0;
+    const remoteHasData = Boolean(
+      inspected && (inspected.playbookCount > 0 || inspected.notesCount > 0)
+    );
+
+    if (localEmpty && remoteHasData && inspected) {
+      await updateCloudPrefs({ ...cloudPrefs, syncFolder: folderPath, autoSyncEnabled: false });
+      pendingRestore = 'folder';
+      backupNotice = {
+        kind: 'ok',
+        text: `Existing backup found (${inspected.playbookCount} journal entries, ${inspected.screenshotsCount} screenshots). Click Confirm Restore to load it on this PC.`
+      };
+      return;
+    }
+
+    await updateCloudPrefs({
+      ...cloudPrefs,
+      syncFolder: folderPath,
+      autoSyncEnabled: enableAutoSync ? true : cloudPrefs.autoSyncEnabled
+    });
+    backupNotice = {
+      kind: 'ok',
+      text: enableAutoSync
+        ? 'OneDrive connected with Auto-Sync enabled.'
+        : 'Sync folder connected.'
+    };
+  }
+
   async function handlePickSyncFolder() {
     if (backupBusy) return;
     backupBusy = 'pick';
     try {
       const picked = await pickSyncFolder();
       if (picked) {
-        await updateCloudPrefs({ ...cloudPrefs, syncFolder: picked });
-        backupNotice = { kind: 'ok', text: 'Sync folder connected.' };
+        await handleConnectFolder(picked, false);
+      }
+    } catch (err) {
+      backupNotice = { kind: 'err', text: String(err) };
+    }
+    backupBusy = null;
+  }
+
+  async function handleUseOneDrive() {
+    if (backupBusy || !oneDriveInfo?.path) return;
+    backupBusy = 'pick';
+    backupNotice = null;
+    try {
+      await handleConnectFolder(oneDriveInfo.path, true);
+      const localEmpty = backupStats.playbookCount === 0 && backupStats.notesCount === 0;
+      const remoteHasData = Boolean(
+        folderBackupInfo && (folderBackupInfo.playbookCount > 0 || folderBackupInfo.notesCount > 0)
+      );
+      if (!localEmpty || !remoteHasData) {
+        const res = await syncToFolder(oneDriveInfo.path);
+        await updateCloudPrefs({
+          ...cloudPrefs,
+          syncFolder: oneDriveInfo.path,
+          autoSyncEnabled: true,
+          lastSyncedAt: res.syncedAt
+        });
+        folderBackupInfo = await inspectFolderBackup(oneDriveInfo.path);
+        backupNotice = {
+          kind: 'ok',
+          text: `OneDrive synced (${res.totalFiles} files protected, Auto-Sync on).`
+        };
+        await refreshBackupStats();
       }
     } catch (err) {
       backupNotice = { kind: 'err', text: String(err) };
@@ -240,6 +315,7 @@
     try {
       const res = await syncToFolder(cloudPrefs.syncFolder.trim());
       await updateCloudPrefs({ ...cloudPrefs, lastSyncedAt: res.syncedAt });
+      folderBackupInfo = await inspectFolderBackup(cloudPrefs.syncFolder.trim());
       backupNotice = {
         kind: 'ok',
         text:
@@ -249,7 +325,13 @@
       };
       await refreshBackupStats();
     } catch (err) {
-      backupNotice = { kind: 'err', text: String(err) };
+      const msg = String(err);
+      if (msg.includes('BACKUP_PROTECTED:')) {
+        pendingRestore = 'folder';
+        backupNotice = { kind: 'err', text: msg.replace(/^.*BACKUP_PROTECTED:\s*/, '') };
+      } else {
+        backupNotice = { kind: 'err', text: msg };
+      }
     }
     backupBusy = null;
   }
@@ -279,6 +361,7 @@
     if (!mode || backupBusy) return;
     backupBusy = mode;
     backupNotice = null;
+    beginWorkspaceRestore();
     try {
       const res =
         mode === 'folder'
@@ -289,9 +372,12 @@
           kind: 'ok',
           text: `Restored ${res.restoredFiles} files (${formatBytes(res.totalBytes)}). Reloading…`
         };
-        setTimeout(() => window.location.reload(), 700);
+        window.location.reload();
+        return;
       }
+      endWorkspaceRestore();
     } catch (err) {
+      endWorkspaceRestore();
       backupNotice = { kind: 'err', text: String(err) };
     }
     backupBusy = null;
@@ -1119,7 +1205,7 @@
             </div>
             <div class="b-stat">
               <strong>{backupStats.playbookCount}</strong>
-              <span>Playbook</span>
+              <span>Journal entries</span>
             </div>
             <div class="b-stat">
               <strong>{backupStats.aiChatsCount}</strong>
@@ -1130,6 +1216,30 @@
 
         <section class="settings-section">
           <h3 class="section-label">Auto-Sync Folder · Last: {formatBackupStamp(cloudPrefs.lastSyncedAt)}</h3>
+          {#if oneDriveInfo && !cloudPrefs.syncFolder}
+            <div class="onedrive-banner">
+              <div class="od-copy">
+                <strong>OneDrive detected</strong>
+                <span>
+                  {#if oneDriveInfo.hasExistingBackup && oneDriveInfo.backupInfo}
+                    Existing backup found ({oneDriveInfo.backupInfo.playbookCount} journal, {oneDriveInfo.backupInfo.screenshotsCount} screenshots)
+                  {:else}
+                    Sync your Journal &amp; screenshots to OneDrive automatically
+                  {/if}
+                </span>
+              </div>
+              <button
+                class="backup-btn primary od-btn"
+                type="button"
+                disabled={backupBusy !== null}
+                onclick={() => void handleUseOneDrive()}
+              >
+                {oneDriveInfo.hasExistingBackup && backupStats.playbookCount === 0
+                  ? 'Restore OneDrive'
+                  : 'Use OneDrive'}
+              </button>
+            </div>
+          {/if}
           <div class="backup-folder-row">
             <div class="backup-folder-box" title={cloudPrefs.syncFolder || 'No sync folder chosen'}>
               {cloudPrefs.syncFolder || 'No folder chosen (OneDrive / Drive / Dropbox)'}
@@ -1143,6 +1253,11 @@
               Choose
             </button>
           </div>
+          {#if folderBackupInfo && cloudPrefs.syncFolder}
+            <div class="backup-meta-hint">
+              Backup folder holds {folderBackupInfo.playbookCount} journal entries, {folderBackupInfo.notesCount} notes, {folderBackupInfo.screenshotsCount} screenshots ({formatBytes(folderBackupInfo.totalBytes)}).
+            </div>
+          {/if}
 
           <div class="setting-row single">
             <label class="checkbox-label">
@@ -1893,6 +2008,46 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 6px;
+  }
+
+  .onedrive-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    border-radius: 7px;
+    border: 1px solid rgba(41, 98, 255, 0.3);
+    background: rgba(41, 98, 255, 0.08);
+  }
+
+  .od-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .od-copy strong {
+    font-size: 12.5px;
+    color: var(--sm-text);
+  }
+
+  .od-copy span {
+    font-size: 11.5px;
+    color: var(--sm-secondary);
+  }
+
+  .od-btn {
+    flex: 0 0 auto;
+  }
+
+  .backup-meta-hint {
+    font-size: 11px;
+    color: var(--sm-secondary);
+    margin: -2px 0 6px;
+    font-variant-numeric: tabular-nums;
   }
 
   .backup-folder-box {

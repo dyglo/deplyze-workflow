@@ -1,8 +1,9 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { collectEntryAttachments, formatJournalPnl } from '../journal/helpers';
 import { loadNotes } from '../notes/api';
 import { computePlaybookEdge, formatRMultiple, loadPlaybookState } from '../playbook/store';
 import { getLocalDateIso, loadRoutinesState } from '../routines/store';
-import { loadWorkspaceJson, saveWorkspaceJson } from '../workspace/storage';
+import { isWorkspaceRestoring, loadWorkspaceJson, saveWorkspaceJson } from '../workspace/storage';
 
 export interface WorkspaceStats {
   notesCount: number;
@@ -37,6 +38,27 @@ export interface ZipExportResult {
   fileCount: number;
   totalBytes: number;
   createdAt: string;
+}
+
+export interface FolderBackupInfo {
+  backupDir: string;
+  createdAt: string | null;
+  playbookCount: number;
+  notesCount: number;
+  screenshotsCount: number;
+  totalFiles: number;
+  totalBytes: number;
+}
+
+export interface OneDriveDetection {
+  path: string;
+  hasExistingBackup: boolean;
+  backupInfo: FolderBackupInfo | null;
+}
+
+export interface BundleTextFile {
+  name: string;
+  content: string;
 }
 
 export interface CloudPrefs {
@@ -94,6 +116,26 @@ export async function getWorkspaceStats(): Promise<WorkspaceStats> {
   return invoke<WorkspaceStats>('cloud_workspace_stats');
 }
 
+export async function detectOneDrive(): Promise<OneDriveDetection | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<OneDriveDetection | null>('cloud_detect_onedrive');
+  } catch {
+    return null;
+  }
+}
+
+export async function inspectFolderBackup(sourceDir: string): Promise<FolderBackupInfo | null> {
+  if (!isTauri() || !sourceDir.trim()) return null;
+  try {
+    return await invoke<FolderBackupInfo | null>('cloud_inspect_folder_backup', {
+      sourceDir: sourceDir.trim()
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function pickSyncFolder(): Promise<string | null> {
   if (!isTauri()) return null;
   return invoke<string | null>('cloud_pick_folder');
@@ -120,19 +162,24 @@ export async function importBackupZip(): Promise<RestoreResult | null> {
 export async function saveTextExport(
   defaultFilename: string,
   content: string,
-  ext: 'md' | 'html'
+  ext: 'md' | 'html' | 'csv' | 'json',
+  title?: string
 ): Promise<string | null> {
   if (isTauri()) {
     return invoke<string | null>('cloud_save_text_export', {
       defaultFilename,
       content,
-      ext
+      ext,
+      title: title ?? null
     });
   }
-  // Browser fallback download
-  const blob = new Blob([content], {
-    type: ext === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8'
-  });
+  const mimeMap: Record<typeof ext, string> = {
+    html: 'text/html;charset=utf-8',
+    md: 'text/markdown;charset=utf-8',
+    csv: 'text/csv;charset=utf-8',
+    json: 'application/json;charset=utf-8'
+  };
+  const blob = new Blob([content], { type: mimeMap[ext] });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -142,7 +189,20 @@ export async function saveTextExport(
   return defaultFilename;
 }
 
-async function readImageBase64(filename: string): Promise<string | null> {
+export async function exportJournalBundleZip(
+  defaultFilename: string,
+  files: BundleTextFile[],
+  screenshotFilenames: string[]
+): Promise<ZipExportResult | null> {
+  if (!isTauri()) return null;
+  return invoke<ZipExportResult | null>('journal_export_bundle_zip', {
+    defaultFilename,
+    files,
+    screenshotFilenames
+  });
+}
+
+export async function readImageBase64(filename: string): Promise<string | null> {
   if (!isTauri()) return null;
   try {
     return await invoke<string | null>('cloud_read_image_base64', { filename });
@@ -166,7 +226,7 @@ export function startCloudAutoSync(): () => void {
   let running = false;
 
   const runOnce = async () => {
-    if (stopped || running) return;
+    if (stopped || running || isWorkspaceRestoring()) return;
     running = true;
     try {
       const prefs = await loadCloudPrefs();
@@ -291,10 +351,21 @@ export async function exportWeeklyReview(
     } else {
       for (const e of entries) {
         const rStr = formatRMultiple(e.rMultiple);
-        lines.push(
-          `### ${e.date} · ${e.symbol} · ${e.title || 'Setup'} (${e.grade} | ${e.outcome}${rStr ? ` ${rStr}` : ''})`
-        );
+        const pnlStr = typeof e.pnlUsd === 'number' ? formatJournalPnl(e.pnlUsd) : '';
+        const metaParts = [e.grade, e.outcome, pnlStr, rStr].filter(Boolean).join(' | ');
+        lines.push(`### ${e.date} · ${e.symbol} · ${e.title || 'Setup'} (${metaParts})`);
         if (e.setupType) lines.push(`- **Setup Type:** ${e.setupType}`);
+        if (e.direction) lines.push(`- **Direction:** ${e.direction === 'long' ? 'Long' : 'Short'}`);
+        if (e.entryPrice != null || e.stopLoss != null || e.takeProfit != null) {
+          const lvls = [
+            e.entryPrice != null ? `Entry ${e.entryPrice}` : '',
+            e.stopLoss != null ? `SL ${e.stopLoss}` : '',
+            e.takeProfit != null ? `TP ${e.takeProfit}` : ''
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          lines.push(`- **Levels:** ${lvls}`);
+        }
         if (e.notes.trim()) {
           lines.push('');
           lines.push(e.notes.trim());
@@ -320,11 +391,11 @@ export async function exportWeeklyReview(
     return { path: saved, entriesCount: entries.length, notesCount: notes.length };
   }
 
-  // Standalone Printable HTML with base64-embedded screenshots
+  // Standalone Printable HTML with base64-embedded screenshots (including HTF/MTF/LTF slots)
   const imageCache = new Map<string, string>();
   const neededFilenames = new Set<string>();
   for (const e of entries) {
-    for (const a of e.attachments) neededFilenames.add(a.filename);
+    for (const a of collectEntryAttachments(e)) neededFilenames.add(a.filename);
   }
   for (const n of notes) {
     for (const a of n.attachments) neededFilenames.add(a.filename);
@@ -352,7 +423,16 @@ export async function exportWeeklyReview(
       : entries
           .map((e) => {
             const rStr = formatRMultiple(e.rMultiple);
-            const shots = renderShotsHtml(e.attachments.map((a) => a.filename));
+            const pnlStr = typeof e.pnlUsd === 'number' ? formatJournalPnl(e.pnlUsd) : '';
+            const shots = renderShotsHtml(collectEntryAttachments(e).map((a) => a.filename));
+            const levels = [
+              e.direction ? (e.direction === 'long' ? 'Long' : 'Short') : '',
+              e.entryPrice != null ? `E: ${e.entryPrice}` : '',
+              e.stopLoss != null ? `SL: ${e.stopLoss}` : '',
+              e.takeProfit != null ? `TP: ${e.takeProfit}` : ''
+            ]
+              .filter(Boolean)
+              .join(' · ');
             return `
               <article class="card">
                 <div class="card-head">
@@ -361,9 +441,10 @@ export async function exportWeeklyReview(
                     <span class="badge">${escapeHtml(e.grade)}</span>
                     ${e.setupType ? `<span class="tag">${escapeHtml(e.setupType)}</span>` : ''}
                   </div>
-                  <div class="meta">${escapeHtml(e.outcome)}${rStr ? ` ${escapeHtml(rStr)}` : ''} · ${escapeHtml(e.date)}</div>
+                  <div class="meta">${escapeHtml(e.outcome)}${pnlStr ? ` · ${escapeHtml(pnlStr)}` : ''}${rStr ? ` ${escapeHtml(rStr)}` : ''} · ${escapeHtml(e.date)}</div>
                 </div>
                 <h3>${escapeHtml(e.title.trim() || `${e.symbol} Setup`)}</h3>
+                ${levels ? `<div class="meta" style="margin-bottom:6px">${escapeHtml(levels)}</div>` : ''}
                 ${e.notes.trim() ? `<p class="body">${escapeHtml(e.notes.trim())}</p>` : ''}
                 ${shots}
               </article>

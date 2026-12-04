@@ -1,12 +1,47 @@
 import { markdownToCleanText } from '../ai/markdown';
-import { saveImageFromBlob } from '../notes/api';
+import { deleteImageFile, saveImageFromBlob } from '../notes/api';
 import { todayNairobiIso, type Note, type NoteAttachment } from '../notes/types';
 import { loadWorkspaceJson, makeWorkspaceId, saveWorkspaceJson } from '../workspace/storage';
 
-export type PlaybookGrade = 'A+' | 'B' | 'Mistake';
+export type PlaybookGrade = string;
+export type GradeTone = 'emerald' | 'blue' | 'amber' | 'rose' | 'neutral';
 export type PlaybookOutcome = 'Win' | 'Loss' | 'BE' | 'Missed';
 export type JournalDirection = 'long' | 'short';
 export type JournalDayStatus = 'traded' | 'none' | 'holiday';
+
+export interface GradeDefinition {
+  id: string;
+  label: string;
+  description: string;
+  tone?: GradeTone;
+}
+
+export const DEFAULT_GRADE_DEFINITIONS: GradeDefinition[] = [
+  {
+    id: 'grade-aplus',
+    label: 'A+',
+    description: 'Textbook setup; all strategy rules & confluences aligned',
+    tone: 'emerald'
+  },
+  {
+    id: 'grade-a',
+    label: 'A',
+    description: 'Strong setup; minor deviation or slight timing imperfection',
+    tone: 'blue'
+  },
+  {
+    id: 'grade-b',
+    label: 'B',
+    description: 'Valid setup; partial confluence or moderate conviction',
+    tone: 'amber'
+  },
+  {
+    id: 'grade-c',
+    label: 'C',
+    description: 'Marginal or off-plan trade; low quality or rule slip',
+    tone: 'rose'
+  }
+];
 
 export interface JournalTimeframeScreenshots {
   htf: NoteAttachment | null;
@@ -61,6 +96,8 @@ export interface PlaybookState {
   entries: PlaybookEntry[];
   customSetupTypes: string[];
   dayOverrides?: Record<string, JournalDayOverride>;
+  defaultGrades?: GradeDefinition[];
+  strategyGrades?: Record<string, GradeDefinition[]>;
 }
 
 export interface PlaybookEdgeSummary {
@@ -74,7 +111,13 @@ export interface PlaybookEdgeSummary {
 
 const STORAGE_KEY = 'playbook';
 
-let storeState: PlaybookState = { entries: [], customSetupTypes: [], dayOverrides: {} };
+let storeState: PlaybookState = {
+  entries: [],
+  customSetupTypes: [],
+  dayOverrides: {},
+  defaultGrades: DEFAULT_GRADE_DEFINITIONS.map((g) => ({ ...g })),
+  strategyGrades: {}
+};
 let hydrated = false;
 let hydrationPromise: Promise<PlaybookState> | null = null;
 const listeners = new Set<(s: PlaybookState) => void>();
@@ -98,10 +141,73 @@ function normalizeTimeframeScreenshots(
   return { htf, mtf, ltf };
 }
 
+export function normalizeStrategyKey(setupType: string): string {
+  return setupType.trim().toLowerCase();
+}
+
+function isValidGradeTone(val: unknown): val is GradeTone {
+  return (
+    val === 'emerald' ||
+    val === 'blue' ||
+    val === 'amber' ||
+    val === 'rose' ||
+    val === 'neutral'
+  );
+}
+
+export function inferGradeTone(label: string): GradeTone {
+  const norm = label.trim().toUpperCase();
+  if (norm === 'A+' || norm === 'S' || norm === 'S+') return 'emerald';
+  if (norm === 'A' || norm === 'A-') return 'blue';
+  if (norm === 'B+' || norm === 'B' || norm === 'B-') return 'amber';
+  if (norm === 'C' || norm === 'C-' || norm === 'D' || norm === 'F' || norm === 'MISTAKE') {
+    return 'rose';
+  }
+  return 'neutral';
+}
+
+function normalizeGradeList(raw: unknown): GradeDefinition[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: GradeDefinition[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<GradeDefinition>;
+    const label = typeof rec.label === 'string' ? rec.label.trim().slice(0, 20) : '';
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : makeWorkspaceId('grd'),
+      label,
+      description: typeof rec.description === 'string' ? rec.description.trim().slice(0, 140) : '',
+      tone: isValidGradeTone(rec.tone) ? rec.tone : inferGradeTone(label)
+    });
+  }
+  return out;
+}
+
+function normalizeStrategyGradesMap(
+  raw: unknown
+): Record<string, GradeDefinition[]> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, GradeDefinition[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = normalizeStrategyKey(k);
+    if (!cleanKey) continue;
+    const list = normalizeGradeList(v);
+    if (list.length > 0) {
+      out[cleanKey] = list;
+    }
+  }
+  return out;
+}
+
 function normalizeEntry(raw: Partial<PlaybookEntry>): PlaybookEntry {
   const nowIso = new Date().toISOString();
-  const grade: PlaybookGrade =
-    raw.grade === 'A+' || raw.grade === 'B' || raw.grade === 'Mistake' ? raw.grade : 'A+';
+  const rawGrade = typeof raw.grade === 'string' ? raw.grade.trim() : '';
+  const grade: PlaybookGrade = rawGrade.length > 0 ? rawGrade.slice(0, 24) : 'A+';
   const outcome: PlaybookOutcome =
     raw.outcome === 'Win' ||
     raw.outcome === 'Loss' ||
@@ -178,6 +284,8 @@ export async function initPlaybookStore(): Promise<PlaybookState> {
           loaded?.dayOverrides && typeof loaded.dayOverrides === 'object'
             ? { ...loaded.dayOverrides }
             : {};
+        const diskDefaultGrades = normalizeGradeList(loaded?.defaultGrades);
+        const diskStrategyGrades = normalizeStrategyGradesMap(loaded?.strategyGrades);
 
         // Merge any entries added in memory before hydration resolved
         const memIds = new Set(storeState.entries.map((e) => e.id));
@@ -196,7 +304,15 @@ export async function initPlaybookStore(): Promise<PlaybookState> {
         storeState = {
           entries: mergedEntries,
           customSetupTypes: mergedCustom,
-          dayOverrides: mergedOverrides
+          dayOverrides: mergedOverrides,
+          defaultGrades:
+            diskDefaultGrades.length > 0
+              ? diskDefaultGrades
+              : DEFAULT_GRADE_DEFINITIONS.map((g) => ({ ...g })),
+          strategyGrades: {
+            ...diskStrategyGrades,
+            ...(storeState.strategyGrades ?? {})
+          }
         };
         hydrated = true;
         emit();
@@ -279,11 +395,194 @@ export function upsertPlaybookEntry(entry: PlaybookEntry): void {
   commit({ ...storeState, entries });
 }
 
-export function deletePlaybookEntry(id: string): void {
+export function getDefaultGrades(state: PlaybookState = storeState): GradeDefinition[] {
+  const list = state.defaultGrades;
+  if (Array.isArray(list) && list.length > 0) return list;
+  return DEFAULT_GRADE_DEFINITIONS;
+}
+
+export function hasCustomGradesForStrategy(
+  state: PlaybookState,
+  setupType: string | undefined
+): boolean {
+  const key = normalizeStrategyKey(setupType ?? '');
+  if (!key) return false;
+  const list = state.strategyGrades?.[key];
+  return Array.isArray(list) && list.length > 0;
+}
+
+export function getGradesForStrategy(
+  state: PlaybookState,
+  setupType?: string
+): GradeDefinition[] {
+  const key = normalizeStrategyKey(setupType ?? '');
+  if (key) {
+    const custom = state.strategyGrades?.[key];
+    if (Array.isArray(custom) && custom.length > 0) return custom;
+  }
+  return getDefaultGrades(state);
+}
+
+export function findGradeDefinition(
+  state: PlaybookState,
+  gradeLabel: string,
+  setupType?: string
+): GradeDefinition | null {
+  const target = gradeLabel.trim().toLowerCase();
+  if (!target) return null;
+
+  if (setupType) {
+    const stratHit = getGradesForStrategy(state, setupType).find(
+      (g) => g.label.trim().toLowerCase() === target
+    );
+    if (stratHit) return stratHit;
+  }
+
+  const defHit = getDefaultGrades(state).find((g) => g.label.trim().toLowerCase() === target);
+  if (defHit) return defHit;
+
+  if (state.strategyGrades) {
+    for (const list of Object.values(state.strategyGrades)) {
+      const hit = list.find((g) => g.label.trim().toLowerCase() === target);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+export function getGradeTone(
+  state: PlaybookState,
+  gradeLabel: string,
+  setupType?: string
+): GradeTone {
+  const def = findGradeDefinition(state, gradeLabel, setupType);
+  if (def?.tone) return def.tone;
+  return inferGradeTone(gradeLabel);
+}
+
+export function getAllKnownGradeLabels(
+  state: PlaybookState,
+  entries: PlaybookEntry[] = state.entries,
+  setupType?: string
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  };
+
+  if (setupType && setupType !== 'all') {
+    for (const g of getGradesForStrategy(state, setupType)) push(g.label);
+  } else {
+    for (const g of getDefaultGrades(state)) push(g.label);
+    if (state.strategyGrades) {
+      for (const list of Object.values(state.strategyGrades)) {
+        for (const g of list) push(g.label);
+      }
+    }
+  }
+
+  for (const e of entries) {
+    if (
+      setupType &&
+      setupType !== 'all' &&
+      normalizeStrategyKey(e.setupType) !== normalizeStrategyKey(setupType)
+    ) {
+      continue;
+    }
+    push(e.grade);
+  }
+  return out;
+}
+
+export function setDefaultGrades(grades: GradeDefinition[]): void {
+  const normalized = normalizeGradeList(grades);
+  if (normalized.length === 0) return;
   commit({
     ...storeState,
-    entries: storeState.entries.filter((e) => e.id !== id)
+    defaultGrades: normalized
   });
+}
+
+export function setStrategyGrades(setupType: string, grades: GradeDefinition[]): void {
+  const key = normalizeStrategyKey(setupType);
+  if (!key) {
+    setDefaultGrades(grades);
+    return;
+  }
+  const normalized = normalizeGradeList(grades);
+  if (normalized.length === 0) return;
+  const nextMap = { ...(storeState.strategyGrades ?? {}), [key]: normalized };
+  commit({
+    ...storeState,
+    strategyGrades: nextMap
+  });
+}
+
+export function resetStrategyGrades(setupType: string): void {
+  const key = normalizeStrategyKey(setupType);
+  if (!key || !storeState.strategyGrades || !storeState.strategyGrades[key]) return;
+  const nextMap = { ...storeState.strategyGrades };
+  delete nextMap[key];
+  commit({
+    ...storeState,
+    strategyGrades: nextMap
+  });
+}
+
+export function isImageReferencedByPlaybook(
+  filename: string,
+  excludeEntryId?: string
+): boolean {
+  if (!filename) return false;
+  for (const entry of storeState.entries) {
+    if (excludeEntryId && entry.id === excludeEntryId) continue;
+    const slots = entry.timeframeScreenshots;
+    if (
+      slots?.htf?.filename === filename ||
+      slots?.mtf?.filename === filename ||
+      slots?.ltf?.filename === filename
+    ) {
+      return true;
+    }
+    if (entry.attachments?.some((a) => a.filename === filename)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function deletePlaybookEntry(id: string): void {
+  const target = storeState.entries.find((e) => e.id === id);
+  const nextEntries = storeState.entries.filter((e) => e.id !== id);
+  commit({
+    ...storeState,
+    entries: nextEntries
+  });
+
+  if (target && target.sourceKind !== 'note' && !target.sourceNoteId) {
+    const filenames = new Set<string>();
+    const slots = target.timeframeScreenshots;
+    if (slots?.htf?.filename) filenames.add(slots.htf.filename);
+    if (slots?.mtf?.filename) filenames.add(slots.mtf.filename);
+    if (slots?.ltf?.filename) filenames.add(slots.ltf.filename);
+    for (const a of target.attachments ?? []) {
+      if (a.filename) filenames.add(a.filename);
+    }
+    for (const fn of filenames) {
+      if (!isImageReferencedByPlaybook(fn, id)) {
+        void deleteImageFile(fn).catch(() => {
+          // ignore
+        });
+      }
+    }
+  }
 }
 
 export function setJournalDayOverride(

@@ -1,8 +1,13 @@
 import type { NoteAttachment } from '../notes/types';
-import type {
-  JournalDayOverride,
-  JournalDirection,
-  PlaybookEntry
+import {
+  findGradeDefinition,
+  getAllKnownGradeLabels,
+  getGradeTone,
+  type GradeTone,
+  type JournalDayOverride,
+  type JournalDirection,
+  type PlaybookEntry,
+  type PlaybookState
 } from '../playbook/store';
 
 export interface JournalAssetItem {
@@ -560,6 +565,101 @@ export interface SetupStatRow {
   winRatePct: number | null;
   netPnl: number;
   totalR: number | null;
+}
+
+export interface GradeStatRow {
+  grade: string;
+  description: string;
+  tone: GradeTone;
+  count: number;
+  wins: number;
+  losses: number;
+  winRatePct: number | null;
+  netPnl: number;
+  totalR: number | null;
+}
+
+export function computeGradeBreakdown(
+  entries: PlaybookEntry[],
+  state?: PlaybookState,
+  strategyFilter?: string
+): GradeStatRow[] {
+  const map = new Map<
+    string,
+    {
+      label: string;
+      count: number;
+      wins: number;
+      losses: number;
+      netPnl: number;
+      totalR: number;
+      rCount: number;
+    }
+  >();
+
+  for (const e of entries) {
+    if (!isJournalTradeEntry(e)) continue;
+    if (
+      strategyFilter &&
+      strategyFilter !== 'all' &&
+      e.setupType.trim().toLowerCase() !== strategyFilter.trim().toLowerCase()
+    ) {
+      continue;
+    }
+    const label = e.grade.trim() || 'Ungraded';
+    const key = label.toLowerCase();
+    const cur = map.get(key) ?? {
+      label,
+      count: 0,
+      wins: 0,
+      losses: 0,
+      netPnl: 0,
+      totalR: 0,
+      rCount: 0
+    };
+    cur.count += 1;
+    if (e.outcome === 'Win' || (typeof e.pnlUsd === 'number' && e.pnlUsd > 0)) {
+      cur.wins += 1;
+    } else if (e.outcome === 'Loss' || (typeof e.pnlUsd === 'number' && e.pnlUsd < 0)) {
+      cur.losses += 1;
+    }
+    if (typeof e.pnlUsd === 'number' && Number.isFinite(e.pnlUsd)) {
+      cur.netPnl += e.pnlUsd;
+    }
+    if (typeof e.rMultiple === 'number' && Number.isFinite(e.rMultiple)) {
+      cur.totalR += e.rMultiple;
+      cur.rCount += 1;
+    }
+    map.set(key, cur);
+  }
+
+  const orderIndex = new Map<string, number>();
+  if (state) {
+    const known = getAllKnownGradeLabels(state, entries, strategyFilter);
+    known.forEach((lbl, idx) => orderIndex.set(lbl.toLowerCase(), idx));
+  }
+
+  return Array.from(map.entries())
+    .map(([key, s]) => {
+      const decided = s.wins + s.losses;
+      const stratArg = strategyFilter && strategyFilter !== 'all' ? strategyFilter : undefined;
+      const def = state ? findGradeDefinition(state, s.label, stratArg) : null;
+      const tone: GradeTone = state ? getGradeTone(state, s.label, stratArg) : 'neutral';
+      return {
+        grade: def?.label || s.label,
+        description: def?.description || '',
+        tone,
+        count: s.count,
+        wins: s.wins,
+        losses: s.losses,
+        winRatePct: decided > 0 ? Math.round((s.wins / decided) * 100) : null,
+        netPnl: Math.round(s.netPnl * 100) / 100,
+        totalR: s.rCount > 0 ? Math.round(s.totalR * 10) / 10 : null,
+        _ord: orderIndex.has(key) ? (orderIndex.get(key) as number) : 999
+      };
+    })
+    .sort((a, b) => a._ord - b._ord || b.count - a.count || b.netPnl - a.netPnl)
+    .map(({ _ord: _, ...row }) => row);
 }
 
 export function computeSetupBreakdown(entries: PlaybookEntry[]): SetupStatRow[] {

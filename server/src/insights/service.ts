@@ -647,7 +647,7 @@ function summarizeBucket(
     cur.count += 1;
     if (e.outcome === 'Win') cur.wins += 1;
     else if (e.outcome === 'Loss') cur.losses += 1;
-    if (e.grade === 'Mistake') cur.mistakes += 1;
+    if (isLowGradeLabel(e.grade)) cur.mistakes += 1;
     if (typeof e.rMultiple === 'number' && Number.isFinite(e.rMultiple)) {
       cur.totalR += e.rMultiple;
       cur.rCount += 1;
@@ -655,6 +655,16 @@ function summarizeBucket(
     map.set(key, cur);
   }
   return Array.from(map.values());
+}
+
+function isLowGradeLabel(grade: string): boolean {
+  const g = grade.trim().toUpperCase();
+  return g === 'MISTAKE' || g === 'C' || g === 'C-' || g === 'D' || g === 'F';
+}
+
+function isTopGradeLabel(grade: string): boolean {
+  const g = grade.trim().toUpperCase();
+  return g === 'A+' || g === 'S' || g === 'S+' || g === 'A';
 }
 
 function fmtBucket(b: BucketStat): string {
@@ -708,7 +718,9 @@ export async function runEdgeAuditPayload(rawEntries: EdgeAuditEntryInput[]): Pr
   const bySymbol = summarizeBucket(entries, (e) => e.symbol).sort(
     (a, b) => b.totalR - a.totalR || b.wins - a.wins
   );
-  const byGrade = summarizeBucket(entries, (e) => e.grade);
+  const byGrade = summarizeBucket(entries, (e) => e.grade).sort(
+    (a, b) => b.totalR - a.totalR || b.wins - a.wins
+  );
 
   const bestSetup = bySetup[0];
   const bestSymbol = bySymbol[0];
@@ -716,8 +728,8 @@ export async function runEdgeAuditPayload(rawEntries: EdgeAuditEntryInput[]): Pr
     .slice()
     .sort((a, b) => a.totalR - b.totalR || b.losses + b.mistakes - (a.losses + a.mistakes))[0];
 
-  const mistakeEntries = entries.filter((e) => e.grade === 'Mistake' || e.outcome === 'Loss');
-  const aPlusEntries = entries.filter((e) => e.grade === 'A+');
+  const mistakeEntries = entries.filter((e) => isLowGradeLabel(e.grade) || e.outcome === 'Loss');
+  const topGradeEntries = entries.filter((e) => isTopGradeLabel(e.grade));
   const totalWins = entries.filter((e) => e.outcome === 'Win').length;
   const totalLosses = entries.filter((e) => e.outcome === 'Loss').length;
   const overallWr =
@@ -734,44 +746,44 @@ export async function runEdgeAuditPayload(rawEntries: EdgeAuditEntryInput[]): Pr
       ? {
           headline:
             worstSetup && (worstSetup.totalR < 0 || worstSetup.losses > 0)
-              ? `${worstSetup.key} & Mistake entries (${mistakeEntries.length})`
-              : `${mistakeEntries.length} loss/mistake trades dragging expectancy`,
+              ? `${worstSetup.key} & low-grade/loss entries (${mistakeEntries.length})`
+              : `${mistakeEntries.length} low-grade or losing trades dragging expectancy`,
           detail:
             mistakeEntries.find((m) => m.notes)?.notes.slice(0, 125) ||
-            `${mistakeEntries.length} of ${entries.length} logged trades were losses or tagged Mistake.`
+            `${mistakeEntries.length} of ${entries.length} logged trades were losses or low-grade executions.`
         }
       : {
           headline: 'Small sample — no major leak flagged yet',
-          detail: `Keep logging B-grade and Mistake trades honestly alongside A+ wins to expose hidden leaks.`
+          detail: `Keep grading every trade honestly across your strategy grades to surface real edge vs. leaks.`
         };
 
   let nextWeekRule =
     mistakeEntries.length > 0 && worstSetup && worstSetup.key !== bestSetup.key
       ? {
-          rule: `Only execute A+ ${bestSetup.key} setups and pause ${worstSetup.key} until reviewed`,
+          rule: `Focus risk on top-grade ${bestSetup.key} setups and pause ${worstSetup.key} until reviewed`,
           rationale: `Concentrates risk in your highest-expectancy setup while cutting your main drag.`
         }
       : {
-          rule: `Pass every Pre-Trade Gate item before taking non-A+ ${bestSymbol.key} entries`,
-          rationale: `Protects expectancy and prevents unforced B-grade or impulsive entries.`
+          rule: `Pass every Pre-Trade Gate item before taking lower-grade ${bestSymbol.key} entries`,
+          rationale: `Protects expectancy and prevents unforced off-plan entries.`
         };
 
   let aiSynthesized = false;
 
   const statsBrief = [
-    `Total Playbook Entries: ${entries.length} (Win rate: ${overallWr != null ? `${overallWr}%` : 'n/a'}, A+ count: ${aPlusEntries.length}, Loss/Mistake count: ${mistakeEntries.length})`,
+    `Total Playbook Entries: ${entries.length} (Win rate: ${overallWr != null ? `${overallWr}%` : 'n/a'}, Top-grade count: ${topGradeEntries.length}, Loss/Low-grade count: ${mistakeEntries.length})`,
     `By Setup: ${bySetup.slice(0, 6).map(fmtBucket).join(' | ')}`,
     `By Symbol: ${bySymbol.slice(0, 6).map(fmtBucket).join(' | ')}`,
     `By Grade: ${byGrade.map(fmtBucket).join(' | ')}`,
-    `Recent Winning / A+ Notes:`,
+    `Recent Winning / Top-Grade Notes:`,
     ...entries
-      .filter((e) => e.outcome === 'Win' || e.grade === 'A+')
+      .filter((e) => e.outcome === 'Win' || isTopGradeLabel(e.grade))
       .slice(0, 8)
       .map(
         (e) =>
           `- [${e.date}] ${e.symbol} | ${e.setupType} | ${e.grade} | ${e.outcome} (${e.rMultiple ?? 'n/a'}R): ${e.title}${e.notes ? ` — ${e.notes}` : ''}`
       ),
-    `Recent Loss / Mistake Notes:`,
+    `Recent Loss / Low-Grade Notes:`,
     ...mistakeEntries
       .slice(0, 10)
       .map(

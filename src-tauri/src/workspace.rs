@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
 const MAX_HISTORY_PER_PANE: usize = 8;
+const MAX_PLAYBOOK_HISTORY: usize = 10;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +68,73 @@ fn charts_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+fn playbook_history_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
+    let dir = base.join(".history").join("playbook");
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create .history/playbook dir: {e}"))?;
+    Ok(dir)
+}
+
+fn append_playbook_history_locked(hist_dir: &PathBuf, content: &str) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(content) else {
+        return;
+    };
+    let entries_len = val
+        .get("entries")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if entries_len == 0 {
+        return;
+    }
+
+    let mut existing: Vec<PathBuf> = fs::read_dir(hist_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    existing.sort();
+
+    if let Some(latest) = existing.last() {
+        if let Ok(prev) = fs::read_to_string(latest) {
+            if prev == content {
+                return;
+            }
+        }
+    }
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let version_id = format!("{now_ms:013}-{seq}");
+    let target = hist_dir.join(format!("{version_id}.json"));
+    let tmp = hist_dir.join(format!("{version_id}.tmp"));
+
+    if fs::write(&tmp, content).is_ok() {
+        if fs::rename(&tmp, &target).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return;
+        }
+        existing.push(target);
+        existing.sort();
+        if existing.len() > MAX_PLAYBOOK_HISTORY {
+            let remove_count = existing.len() - MAX_PLAYBOOK_HISTORY;
+            for old in existing.into_iter().take(remove_count) {
+                let _ = fs::remove_file(old);
+            }
+        }
+    }
+}
+
 fn load_json_file_locked(dir: &PathBuf, key: &str, label: &str) -> Result<Option<String>, String> {
     let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(format!("{key}.json"));
@@ -124,8 +192,18 @@ pub async fn workspace_save_json(
 ) -> Result<(), String> {
     validate_key(&key)?;
     let dir = workspace_dir(&app)?;
+    let pb_hist_dir = if key == "playbook" {
+        playbook_history_dir(&app).ok()
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        save_json_file_locked(&dir, &key, &content, "workspace")
+        save_json_file_locked(&dir, &key, &content, "workspace")?;
+        if let Some(hist_dir) = pb_hist_dir {
+            let _guard = save_lock().lock().unwrap_or_else(|e| e.into_inner());
+            append_playbook_history_locked(&hist_dir, &content);
+        }
+        Ok(())
     })
     .await
     .map_err(|e| format!("Workspace save task failed: {e}"))?

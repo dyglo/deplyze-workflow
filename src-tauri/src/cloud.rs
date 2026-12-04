@@ -10,9 +10,14 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const BACKUP_DIR_NAME: &str = "DeplyzeWorkflow-Backup";
+const PRE_RESTORE_DIR_NAME: &str = ".pre-restore-backup";
+const MAX_PRE_RESTORE_SNAPSHOTS: usize = 3;
 const MANIFEST_NAME: &str = "manifest.json";
 const ALLOWED_ROOTS: &[&str] = &["notes", "ai", "workspace"];
+const EXCLUDED_REL_PATHS: &[&str] = &["workspace/cloud.json"];
 const MAX_EXTRACT_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB safety ceiling
+
+static ATOMIC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +70,33 @@ pub struct ZipExportResult {
     pub file_count: usize,
     pub total_bytes: u64,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderBackupInfo {
+    pub backup_dir: String,
+    pub created_at: Option<String>,
+    pub playbook_count: usize,
+    pub notes_count: usize,
+    pub screenshots_count: usize,
+    pub total_files: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OneDriveDetection {
+    pub path: String,
+    pub has_existing_backup: bool,
+    pub backup_info: Option<FolderBackupInfo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleTextFile {
+    pub name: String,
+    pub content: String,
 }
 
 fn app_data_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -123,6 +155,128 @@ fn is_temp_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn is_excluded_backup_rel(rel: &Path) -> bool {
+    if is_temp_file(rel) {
+        return true;
+    }
+    let norm = rel.to_string_lossy().replace('\\', "/");
+    EXCLUDED_REL_PATHS
+        .iter()
+        .any(|ex| norm.eq_ignore_ascii_case(ex))
+}
+
+fn write_bytes_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+    }
+    let seq = ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = dest.with_file_name(format!("{fname}.{seq}.tmp"));
+
+    fs::write(&tmp, bytes).map_err(|e| format!("Failed to write temp file {}: {e}", tmp.display()))?;
+    if let Err(rename_err) = fs::rename(&tmp, dest) {
+        if dest.exists() {
+            let _ = fs::remove_file(dest);
+            if let Err(retry_err) = fs::rename(&tmp, dest) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!(
+                    "Failed to finalize {}: {retry_err} (initial: {rename_err})",
+                    dest.display()
+                ));
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed to finalize {}: {rename_err}", dest.display()));
+        }
+    }
+    Ok(())
+}
+
+fn copy_file_atomic(src: &Path, dest: &Path) -> Result<u64, String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
+    }
+    let seq = ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = dest.with_file_name(format!("{fname}.{seq}.tmp"));
+
+    let bytes = fs::copy(src, &tmp)
+        .map_err(|e| format!("Failed to copy {} to temp file: {e}", src.display()))?;
+    if let Err(rename_err) = fs::rename(&tmp, dest) {
+        if dest.exists() {
+            let _ = fs::remove_file(dest);
+            if let Err(retry_err) = fs::rename(&tmp, dest) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!(
+                    "Failed to commit copied file {}: {retry_err} (initial: {rename_err})",
+                    dest.display()
+                ));
+            }
+        } else {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed to commit copied file {}: {rename_err}", dest.display()));
+        }
+    }
+    Ok(bytes)
+}
+
+fn create_pre_restore_snapshot(app_root: &Path) {
+    let Ok(existing_files) = collect_all_backup_files(app_root) else {
+        return;
+    };
+    if existing_files.is_empty() {
+        return;
+    }
+
+    let snap_root = app_root.join(PRE_RESTORE_DIR_NAME);
+    if fs::create_dir_all(&snap_root).is_err() {
+        return;
+    }
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let seq = ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let snap_dir = snap_root.join(format!("snap-{now_ms:013}-{seq}"));
+    if fs::create_dir_all(&snap_dir).is_err() {
+        return;
+    }
+
+    for rel in &existing_files {
+        let src = app_root.join(rel);
+        let dst = snap_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::copy(&src, &dst);
+    }
+
+    // Prune older pre-restore snapshots beyond MAX_PRE_RESTORE_SNAPSHOTS
+    if let Ok(entries) = fs::read_dir(&snap_root) {
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        if dirs.len() > MAX_PRE_RESTORE_SNAPSHOTS {
+            let remove_count = dirs.len() - MAX_PRE_RESTORE_SNAPSHOTS;
+            for old in dirs.into_iter().take(remove_count) {
+                let _ = fs::remove_dir_all(old);
+            }
+        }
+    }
+}
+
 fn collect_relative_files(root: &Path, sub: &str, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let base = root.join(sub);
     if !base.exists() {
@@ -142,7 +296,9 @@ fn collect_relative_files(root: &Path, sub: &str, out: &mut Vec<PathBuf>) -> Res
                     .strip_prefix(root)
                     .map_err(|e| format!("Failed to compute relative path: {e}"))?
                     .to_path_buf();
-                out.push(rel);
+                if !is_excluded_backup_rel(&rel) {
+                    out.push(rel);
+                }
             }
         }
     }
@@ -181,7 +337,7 @@ fn normalize_zip_rel_path(raw: &str) -> Result<PathBuf, String> {
 }
 
 fn is_allowed_backup_rel(rel: &Path) -> bool {
-    if is_temp_file(rel) {
+    if is_excluded_backup_rel(rel) {
         return false;
     }
     let mut comps = rel.components();
@@ -293,6 +449,80 @@ pub fn compute_stats_for_root(app_root: &Path) -> Result<WorkspaceStats, String>
     })
 }
 
+pub fn inspect_folder_backup(source_dir: &Path) -> Result<Option<FolderBackupInfo>, String> {
+    if !source_dir.exists() || !source_dir.is_dir() {
+        return Ok(None);
+    }
+
+    let candidate_nested = source_dir.join(BACKUP_DIR_NAME);
+    let backup_root = if candidate_nested.is_dir() {
+        candidate_nested
+    } else if source_dir.join(MANIFEST_NAME).is_file() {
+        source_dir.to_path_buf()
+    } else {
+        return Ok(None);
+    };
+
+    let mut created_at: Option<String> = None;
+    let manifest_path = backup_root.join(MANIFEST_NAME);
+    if manifest_path.is_file() {
+        if let Ok(raw) = fs::read_to_string(&manifest_path) {
+            if let Ok(parsed) = serde_json::from_str::<BackupManifest>(&raw) {
+                if parsed.app != "DeplyzeWorkflow" {
+                    return Ok(None);
+                }
+                created_at = Some(parsed.created_at);
+            }
+        }
+    }
+
+    let stats = compute_stats_for_root(&backup_root)?;
+    if stats.total_files == 0 && created_at.is_none() {
+        return Ok(None);
+    }
+
+    Ok(Some(FolderBackupInfo {
+        backup_dir: backup_root.to_string_lossy().into_owned(),
+        created_at,
+        playbook_count: stats.playbook_count,
+        notes_count: stats.notes_count,
+        screenshots_count: stats.screenshots_count,
+        total_files: stats.total_files,
+        total_bytes: stats.total_bytes,
+    }))
+}
+
+pub fn detect_onedrive_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for env_key in ["OneDriveConsumer", "OneDrive", "OneDriveCommercial"] {
+        if let Ok(val) = std::env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                candidates.push(PathBuf::from(trimmed));
+            }
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("OneDrive"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("OneDrive"));
+        }
+    }
+
+    for cand in candidates {
+        if cand.exists() && cand.is_dir() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 pub fn sync_root_to_folder(app_root: &Path, target_dir: &Path) -> Result<SyncResult, String> {
     if !target_dir.exists() || !target_dir.is_dir() {
         return Err("Selected sync folder does not exist or is not a directory".to_string());
@@ -305,6 +535,26 @@ pub fn sync_root_to_folder(app_root: &Path, target_dir: &Path) -> Result<SyncRes
     }
 
     let backup_root = target_dir.join(BACKUP_DIR_NAME);
+
+    // Guard against an empty new PC wiping an existing cloud backup folder
+    if backup_root.is_dir() {
+        if let (Ok(local_stats), Ok(remote_stats)) = (
+            compute_stats_for_root(app_root),
+            compute_stats_for_root(&backup_root),
+        ) {
+            let local_has_journal_or_notes =
+                local_stats.playbook_count > 0 || local_stats.notes_count > 0;
+            let remote_has_journal_or_notes =
+                remote_stats.playbook_count > 0 || remote_stats.notes_count > 0;
+            if !local_has_journal_or_notes && remote_has_journal_or_notes {
+                return Err(format!(
+                    "BACKUP_PROTECTED: Sync folder already holds {} journal entries and {} notes while this PC is empty. Click \"Restore from folder\" instead of syncing so your cloud backup is not erased.",
+                    remote_stats.playbook_count, remote_stats.notes_count
+                ));
+            }
+        }
+    }
+
     fs::create_dir_all(&backup_root)
         .map_err(|e| format!("Failed to create backup folder: {e}"))?;
 
@@ -318,10 +568,6 @@ pub fn sync_root_to_folder(app_root: &Path, target_dir: &Path) -> Result<SyncRes
         expected_set.insert(rel.clone());
         let src = app_root.join(rel);
         let dst = backup_root.join(rel);
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create folder {}: {e}", parent.display()))?;
-        }
 
         let src_sig = file_sig(&src);
         let dst_sig = file_sig(&dst);
@@ -337,7 +583,7 @@ pub fn sync_root_to_folder(app_root: &Path, target_dir: &Path) -> Result<SyncRes
         if unchanged {
             skipped_files += 1;
         } else {
-            fs::copy(&src, &dst)
+            copy_file_atomic(&src, &dst)
                 .map_err(|e| format!("Failed to copy {} to backup: {e}", rel.display()))?;
             copied_files += 1;
         }
@@ -361,7 +607,7 @@ pub fn sync_root_to_folder(app_root: &Path, target_dir: &Path) -> Result<SyncRes
     };
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| format!("Failed to serialize manifest: {e}"))?;
-    fs::write(backup_root.join(MANIFEST_NAME), manifest_json)
+    write_bytes_atomic(&backup_root.join(MANIFEST_NAME), manifest_json.as_bytes())
         .map_err(|e| format!("Failed to write backup manifest: {e}"))?;
 
     Ok(SyncResult {
@@ -410,6 +656,8 @@ pub fn restore_root_from_folder(
         return Err("Backup folder contains no DeplyzeWorkflow data files".to_string());
     }
 
+    create_pre_restore_snapshot(app_root);
+
     let mut restored_files = 0usize;
     let mut total_bytes = 0u64;
 
@@ -419,11 +667,7 @@ pub fn restore_root_from_folder(
         }
         let src = backup_root.join(rel);
         let dst = app_root.join(rel);
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to prepare target dir {}: {e}", parent.display()))?;
-        }
-        let bytes = fs::copy(&src, &dst)
+        let bytes = copy_file_atomic(&src, &dst)
             .map_err(|e| format!("Failed to restore {}: {e}", rel.display()))?;
         restored_files += 1;
         total_bytes += bytes;
@@ -547,7 +791,9 @@ pub fn extract_backup_zip(app_root: &Path, zip_path: &Path) -> Result<RestoreRes
         return Err("Backup archive contains no restorable workspace files".to_string());
     }
 
-    // Pass 2: Safe extraction of allowlisted files only
+    // Pass 2: Pre-restore snapshot + safe atomic extraction of allowlisted files only
+    create_pre_restore_snapshot(app_root);
+
     let mut restored_files = 0usize;
     let mut total_bytes = 0u64;
     let mut buf = Vec::new();
@@ -567,11 +813,7 @@ pub fn extract_backup_zip(app_root: &Path, zip_path: &Path) -> Result<RestoreRes
         }
 
         let dest = app_root.join(&rel);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create dir {}: {e}", parent.display()))?;
-        }
-        fs::write(&dest, &buf)
+        write_bytes_atomic(&dest, &buf)
             .map_err(|e| format!("Failed to write restored file {}: {e}", rel.display()))?;
         restored_files += 1;
     }
@@ -663,20 +905,119 @@ pub async fn cloud_import_zip(app: AppHandle) -> Result<Option<RestoreResult>, S
     .map_err(|e| format!("Import zip task failed: {e}"))?
 }
 
+pub fn write_journal_export_bundle_zip(
+    app_root: &Path,
+    zip_path: &Path,
+    files: &[BundleTextFile],
+    screenshot_filenames: &[String],
+) -> Result<ZipExportResult, String> {
+    let file = File::create(zip_path)
+        .map_err(|e| format!("Failed to create export zip {}: {e}", zip_path.display()))?;
+    let mut zip = ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+
+    for tf in files {
+        let rel = normalize_zip_rel_path(&tf.name)?;
+        let entry_name = rel.to_string_lossy().replace('\\', "/");
+        let bytes = tf.content.as_bytes();
+        zip.start_file(&entry_name, opts)
+            .map_err(|e| format!("Failed to start export entry {entry_name}: {e}"))?;
+        zip.write_all(bytes)
+            .map_err(|e| format!("Failed to write export entry {entry_name}: {e}"))?;
+        file_count += 1;
+        total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+    }
+
+    let images_dir = app_root.join("notes").join("images");
+    let mut seen_shots = HashSet::new();
+    let mut buf = Vec::new();
+    for fname in screenshot_filenames {
+        if fname.is_empty()
+            || fname.contains('/')
+            || fname.contains('\\')
+            || fname.contains("..")
+            || !seen_shots.insert(fname.clone())
+        {
+            continue;
+        }
+        let img_path = images_dir.join(fname);
+        if !img_path.is_file() {
+            continue;
+        }
+        buf.clear();
+        File::open(&img_path)
+            .and_then(|mut f| f.read_to_end(&mut buf))
+            .map_err(|e| format!("Failed to read screenshot {fname}: {e}"))?;
+        let entry_name = format!("screenshots/{fname}");
+        zip.start_file(&entry_name, opts)
+            .map_err(|e| format!("Failed to start screenshot entry {entry_name}: {e}"))?;
+        zip.write_all(&buf)
+            .map_err(|e| format!("Failed to write screenshot entry {entry_name}: {e}"))?;
+        file_count += 1;
+        total_bytes = total_bytes.saturating_add(buf.len() as u64);
+    }
+
+    zip.finish()
+        .map_err(|e| format!("Failed to finalize journal export zip: {e}"))?;
+
+    Ok(ZipExportResult {
+        path: zip_path.to_string_lossy().into_owned(),
+        file_count,
+        total_bytes,
+        created_at: now_iso_utc(),
+    })
+}
+
+#[tauri::command]
+pub async fn cloud_detect_onedrive() -> Result<Option<OneDriveDetection>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(dir) = detect_onedrive_dir() else {
+            return Ok(None);
+        };
+        let backup_info = inspect_folder_backup(&dir).ok().flatten();
+        Ok(Some(OneDriveDetection {
+            path: dir.to_string_lossy().into_owned(),
+            has_existing_backup: backup_info.is_some(),
+            backup_info,
+        }))
+    })
+    .await
+    .map_err(|e| format!("OneDrive detect task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn cloud_inspect_folder_backup(
+    source_dir: String,
+) -> Result<Option<FolderBackupInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_folder_backup(Path::new(&source_dir)))
+        .await
+        .map_err(|e| format!("Inspect backup folder task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn cloud_save_text_export(
     default_filename: String,
     content: String,
     ext: String,
+    title: Option<String>,
 ) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
         let (filter_label, ext_ref) = match clean_ext.as_str() {
             "html" | "htm" => ("HTML Report", "html"),
+            "csv" => ("CSV Spreadsheet", "csv"),
+            "json" => ("JSON Data", "json"),
             _ => ("Markdown Document", "md"),
         };
+        let dialog_title = title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Save Export");
         let picked = rfd::FileDialog::new()
-            .set_title("Save Weekly Review Export")
+            .set_title(dialog_title)
             .set_file_name(&default_filename)
             .add_filter(filter_label, &[ext_ref])
             .save_file();
@@ -689,6 +1030,29 @@ pub async fn cloud_save_text_export(
     })
     .await
     .map_err(|e| format!("Save text export task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn journal_export_bundle_zip(
+    app: AppHandle,
+    default_filename: String,
+    files: Vec<BundleTextFile>,
+    screenshot_filenames: Vec<String>,
+) -> Result<Option<ZipExportResult>, String> {
+    let root = app_data_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title("Export Journal Package (.zip)")
+            .set_file_name(&default_filename)
+            .add_filter("Journal Export Bundle", &["zip"])
+            .save_file();
+        let Some(dest) = picked else {
+            return Ok(None);
+        };
+        write_journal_export_bundle_zip(&root, &dest, &files, &screenshot_filenames).map(Some)
+    })
+    .await
+    .map_err(|e| format!("Export journal zip task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -858,5 +1222,109 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn test_cloud_prefs_excluded_and_empty_pc_wipe_blocked() {
+        let pc1 = temp_test_dir("pc1");
+        let pc2_empty = temp_test_dir("pc2_empty");
+        let onedrive = temp_test_dir("onedrive");
+        let zip_file = temp_test_dir("zip_excl").join("backup.zip");
+
+        seed_sample_workspace(&pc1);
+        // Write machine-specific cloud.json on PC1
+        fs::write(
+            pc1.join("workspace").join("cloud.json"),
+            r#"{"syncFolder":"C:\\Users\\PC1\\OneDrive","autoSyncEnabled":true}"#,
+        )
+        .unwrap();
+
+        // Sync PC1 -> OneDrive should NOT include workspace/cloud.json
+        let sync = sync_root_to_folder(&pc1, &onedrive).unwrap();
+        assert_eq!(sync.copied_files, 5);
+        assert!(!onedrive
+            .join(BACKUP_DIR_NAME)
+            .join("workspace")
+            .join("cloud.json")
+            .exists());
+
+        // Inspect OneDrive backup
+        let info = inspect_folder_backup(&onedrive).unwrap().unwrap();
+        assert_eq!(info.playbook_count, 1);
+        assert_eq!(info.notes_count, 1);
+        assert_eq!(info.screenshots_count, 1);
+
+        // Empty PC2 trying to sync into OneDrive MUST be blocked to prevent wiping backup
+        let err = sync_root_to_folder(&pc2_empty, &onedrive).unwrap_err();
+        assert!(err.starts_with("BACKUP_PROTECTED:"), "unexpected err: {err}");
+        // Verify OneDrive backup is still intact
+        assert!(onedrive
+            .join(BACKUP_DIR_NAME)
+            .join("workspace")
+            .join("playbook.json")
+            .exists());
+
+        // Zip export also excludes cloud.json and creates pre-restore snapshot when restoring over existing data
+        let exp = write_backup_zip(&pc1, &zip_file).unwrap();
+        assert_eq!(exp.file_count, 5);
+        fs::create_dir_all(pc2_empty.join("workspace")).unwrap();
+        fs::write(
+            pc2_empty.join("workspace").join("cloud.json"),
+            r#"{"syncFolder":"C:\\Users\\PC2\\OneDrive","autoSyncEnabled":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            pc2_empty.join("workspace").join("playbook.json"),
+            r#"{"entries":[],"customSetupTypes":[]}"#,
+        )
+        .unwrap();
+
+        let imp = extract_backup_zip(&pc2_empty, &zip_file).unwrap();
+        assert_eq!(imp.restored_files, 5);
+        // PC2's local cloud.json must remain untouched
+        let pc2_cloud = fs::read_to_string(pc2_empty.join("workspace").join("cloud.json")).unwrap();
+        assert!(pc2_cloud.contains("PC2"));
+        // Pre-restore snapshot created
+        assert!(pc2_empty.join(PRE_RESTORE_DIR_NAME).is_dir());
+
+        let _ = fs::remove_dir_all(&pc1);
+        let _ = fs::remove_dir_all(&pc2_empty);
+        let _ = fs::remove_dir_all(&onedrive);
+        if let Some(p) = zip_file.parent() {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+
+    #[test]
+    fn test_journal_export_bundle_zip() {
+        let src = temp_test_dir("exp_src");
+        let out_dir = temp_test_dir("exp_out");
+        let zip_path = out_dir.join("journal-export.zip");
+        seed_sample_workspace(&src);
+
+        let files = vec![
+            BundleTextFile {
+                name: "journal.json".to_string(),
+                content: r#"{"entries":[]}"#.to_string(),
+            },
+            BundleTextFile {
+                name: "journal.csv".to_string(),
+                content: "date,symbol\n2026-12-04,XAU/USD\n".to_string(),
+            },
+        ];
+        let shots = vec!["shot1.png".to_string(), "missing.png".to_string()];
+
+        let res = write_journal_export_bundle_zip(&src, &zip_path, &files, &shots).unwrap();
+        assert_eq!(res.file_count, 3); // 2 text files + 1 existing screenshot
+
+        let f = File::open(&zip_path).unwrap();
+        let mut archive = ZipArchive::new(f).unwrap();
+        assert_eq!(archive.len(), 3);
+        assert!(archive.by_name("journal.json").is_ok());
+        assert!(archive.by_name("journal.csv").is_ok());
+        assert!(archive.by_name("screenshots/shot1.png").is_ok());
+
+        let _ = fs::remove_dir_all(&src);
+        let _ = fs::remove_dir_all(&out_dir);
     }
 }
