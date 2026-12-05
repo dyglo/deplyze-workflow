@@ -157,7 +157,7 @@ export function buildJournalJson(
   }
 ): string {
   const payload: Record<string, unknown> = {
-    app: 'DeplyzeWorkflow',
+    app: 'DeplyzeView',
     exportType: 'journal',
     schemaVersion: 2,
     exportedAt: new Date().toISOString(),
@@ -321,7 +321,7 @@ export function buildJournalHtmlReport(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>DeplyzeWorkflow Trading Journal — ${escapeHtml(opts.scopeLabel)}</title>
+<title>DeplyzeView Trading Journal — ${escapeHtml(opts.scopeLabel)}</title>
 <style>
   :root { color-scheme: light; }
   body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #131722; background: #f8f9fb; margin: 0; padding: 32px 20px; line-height: 1.5; }
@@ -370,7 +370,7 @@ export function buildJournalHtmlReport(
   <div class="wrap">
     <header>
       <div>
-        <h1>DeplyzeWorkflow Trading Journal</h1>
+        <h1>DeplyzeView Trading Journal</h1>
         <div class="period">${escapeHtml(opts.scopeLabel)}</div>
       </div>
       <div class="period">Exported ${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
@@ -400,7 +400,7 @@ export async function exportJournalData(params: {
 }): Promise<JournalExportResult> {
   const { entries, state, format, includeScreenshots, scopeLabel } = params;
   const dateStamp = new Date().toISOString().slice(0, 10);
-  const stem = `DeplyzeWorkflow-Journal-${dateStamp}`;
+  const stem = `DeplyzeView-Journal-${dateStamp}`;
   const shotFilenames = includeScreenshots ? collectUniqueScreenshotFilenames(entries) : [];
 
   if (format === 'csv') {

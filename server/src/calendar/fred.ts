@@ -179,7 +179,7 @@ async function fetchJson<T>(url: string): Promise<T> {
   try {
     const res = await fetch(url, {
       headers: {
-        'User-Agent': 'DeplyzeWorkflow-API/0.1 (+https://deplyze-workflow-api.onrender.com)',
+        'User-Agent': 'DeplyzeView-API/0.1 (+https://deplyze-workflow-api.onrender.com)',
         Accept: 'application/json'
       },
       signal: controller.signal

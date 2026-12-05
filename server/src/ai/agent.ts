@@ -243,7 +243,7 @@ function roundToStep(val: number, step: number): number {
 }
 
 /**
- * Formats the live DeplyzeWorkflow workspace snapshot (Paper Ledger equity/positions,
+ * Formats the live DeplyzeView workspace snapshot (Paper Ledger equity/positions,
  * Paper & Playbook edge stats, Trader Mandate & Memory, active chart levels, alerts,
  * watchlists, and pre-trade rules) into a concise, grounded prompt block so the AI
  * NEVER lacks real account or mandate visibility.
@@ -1142,7 +1142,7 @@ async function sanitizeApprovalCards(
   return out;
 }
 
-const AGENT_PLANNER_SYSTEM_PROMPT = `You are the DeplyzeWorkflow Institutional Desk Agent Orchestrator.
+const AGENT_PLANNER_SYSTEM_PROMPT = `You are the DeplyzeView Institutional Desk Agent Orchestrator.
 You THINK, PLAN, call deterministic SERVER QUANT TOOLS to gather real live data, and optionally emit WORKSPACE CLIENT ACTIONS (Tier 1) and HUMAN-APPROVED RISK/EXECUTION CARDS (Tier 2).
 
 You MUST respond with STRICT JSON ONLY (no prose outside JSON):

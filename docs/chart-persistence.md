@@ -7,9 +7,9 @@
 
 ## 1. How Capture and Replay Work
 
-DeplyzeWorkflow embeds TradingView's free hosted widget (`https://s3.tradingview.com/tv.js` → `https://s.tradingview.com/widgetembed/`), which intentionally hardcodes `saveChartEnabled: false` and `is_authenticated: false`, and exposes zero `postMessage` APIs for drawings or user-added studies.
+DeplyzeView embeds TradingView's free hosted widget (`https://s3.tradingview.com/tv.js` → `https://s.tradingview.com/widgetembed/`), which intentionally hardcodes `saveChartEnabled: false` and `is_authenticated: false`, and exposes zero `postMessage` APIs for drawings or user-added studies.
 
-To make drawings, indicators, indicator settings, chart style, and price scale settings persist without changing the chart UI or datafeed, DeplyzeWorkflow uses Tauri v2's `WebviewWindowBuilder::initialization_script_for_all_frames` (`src-tauri/src/lib.rs`) — the same cross-origin frame-injection mechanism already used for `TV_LEGEND_OFFSET_SCRIPT`.
+To make drawings, indicators, indicator settings, chart style, and price scale settings persist without changing the chart UI or datafeed, DeplyzeView uses Tauri v2's `WebviewWindowBuilder::initialization_script_for_all_frames` (`src-tauri/src/lib.rs`) — the same cross-origin frame-injection mechanism already used for `TV_LEGEND_OFFSET_SCRIPT`.
 
 ### End-to-End Lifecycle
 

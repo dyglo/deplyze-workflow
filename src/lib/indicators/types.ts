@@ -76,7 +76,7 @@ export type IndicatorParamDef =
   | IndicatorColorParam;
 
 export type LineStrokeStyle = 'solid' | 'dashed' | 'dotted';
-export type LabelAnchorStyle = 'above' | 'below' | 'right' | 'left' | 'center';
+export type LabelAnchorStyle = 'above' | 'below' | 'right' | 'left' | 'center' | 'rightEdge';
 export type LabelSizeToken = 'tiny' | 'small' | 'normal';
 
 export interface IndicatorLinePrimitive {
@@ -114,12 +114,17 @@ export interface IndicatorLabelPrimitive {
   size: LabelSizeToken;
   anchor: LabelAnchorStyle;
   bgColor?: string | null;
+  /** When true, clamps right-side labels inside the visible right plot edge even on tight margins */
+  clampRight?: boolean;
+  /** Optional collision group key; labels in the same group nudge vertically (~12px) so they never overlap */
+  avoidOverlapGroup?: string;
 }
 
 export interface IndicatorPlotPoint {
   xIndex: number;
   xTime?: number;
-  price: number;
+  /** `null` cleanly breaks the polyline segment across period/session resets */
+  price: number | null;
 }
 
 export interface IndicatorPlotPrimitive {
@@ -127,12 +132,29 @@ export interface IndicatorPlotPrimitive {
   color: string;
   width?: number;
   style?: LineStrokeStyle;
+  /** When true, draws crisp TradingView-style horizontal-then-vertical step lines (`stepline` / `steplinebr`) */
+  stepped?: boolean;
+}
+
+export interface IndicatorBandFillPoint {
+  xIndex: number;
+  xTime?: number;
+  upperPrice: number;
+  lowerPrice: number;
+}
+
+export interface IndicatorBandFillPrimitive {
+  /** Contiguous upper/lower polygon segment (split per reset so there is zero rollover fill artifact) */
+  points: IndicatorBandFillPoint[];
+  fillColor: string;
 }
 
 export interface IndicatorMarkerPrimitive {
   xIndex: number;
   xTime?: number;
   yPrice: number;
+  /** Optional vertical pixel offset from `yPrice` (positive = below bar, negative = above bar) */
+  offsetPx?: number;
   shape: 'circle' | 'triangleUp' | 'triangleDown' | 'diamond';
   color: string;
   size?: number;
@@ -180,6 +202,7 @@ export interface IndicatorLegendValue {
 export interface IndicatorPrimitives {
   boxes: IndicatorBoxPrimitive[];
   profileBars?: IndicatorProfileBarPrimitive[];
+  bandFills?: IndicatorBandFillPrimitive[];
   lines: IndicatorLinePrimitive[];
   plots: IndicatorPlotPrimitive[];
   labels: IndicatorLabelPrimitive[];

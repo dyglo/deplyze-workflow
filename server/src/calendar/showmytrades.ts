@@ -123,7 +123,7 @@ async function fetchShowMyTradesFresh(): Promise<ShowMyTradesSnapshot> {
   const nowSec = Math.floor(nowMs / 1000);
 
   const headers: Record<string, string> = {
-    'User-Agent': 'DeplyzeWorkflow-API/0.1 (+https://deplyze-workflow-api.onrender.com)',
+    'User-Agent': 'DeplyzeView-API/0.1 (+https://deplyze-workflow-api.onrender.com)',
     Accept: 'application/json'
   };
   if (cachedEtag && cachedEvents.length > 0) {

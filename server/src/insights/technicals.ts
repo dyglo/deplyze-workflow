@@ -832,7 +832,7 @@ export async function getSymbolTechnicalsPayload(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'DeplyzeWorkflow-API/0.1.14'
+        'User-Agent': 'DeplyzeView-API/0.1.38'
       },
       body: JSON.stringify({
         symbols: { tickers },

@@ -29,6 +29,19 @@ const TV_LEGEND_OFFSET_SCRIPT: &str = r#"
     var observedSeries = null;
     var seriesRo = null;
 
+    // Popover (#overlap-manager-root) & native legend-toggler observer state
+    var lastUiStateKey = '';
+    var uiStateRaf = null;
+    var observedOverlapRoot = null;
+    var overlapMo = null;
+    var observedSourcesWrap = null;
+    var sourcesWrapMo = null;
+    var observedTogglerWrap = null;
+    var togglerWrapMo = null;
+    var observedLegendParent = null;
+    var legendParentMo = null;
+    var bodyMo = null;
+
     function ensureStyleSheet() {
       if (document.getElementById('deplyze-paper-gap-style')) return;
       var root = document.head || document.documentElement;
@@ -50,8 +63,252 @@ const TV_LEGEND_OFFSET_SCRIPT: &str = r#"
       }
     }
 
+    function isTooltipNode(el) {
+      if (!el || el.nodeType !== 1) return false;
+      var role = (el.getAttribute('role') || '').toLowerCase();
+      if (role === 'tooltip') return true;
+      var dataRole = (el.getAttribute('data-role') || '').toLowerCase();
+      if (dataRole === 'tooltip') return true;
+      var cls = typeof el.className === 'string' ? el.className.toLowerCase() : '';
+      return cls.indexOf('tooltip') !== -1;
+    }
+
+    function isNodeVisible(el) {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.hidden) return false;
+      try {
+        var cs = window.getComputedStyle(el);
+        if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.01) {
+          return false;
+        }
+      } catch (_) {}
+      return true;
+    }
+
+    function collectPopoverRects() {
+      var root = document.getElementById('overlap-manager-root');
+      if (!root || !root.children || root.children.length === 0) return [];
+      var rects = [];
+      var seen = {};
+      var selectors =
+        '[role="treegrid"], [role="menu"], [role="listbox"], [role="dialog"], ' +
+        '[data-name="menu-inner"], [data-name="popup-menu-container"], [data-dialog-name], ' +
+        '[class*="menuWrap"], [class*="menuBox"], [class*="drawer"], [class*="dialog"], [class*="modal"]';
+
+      var nodes = root.querySelectorAll(selectors);
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (isTooltipNode(el) || !isNodeVisible(el)) continue;
+        var r = el.getBoundingClientRect();
+        if (r.width < 72 || r.height < 44) continue;
+        if (r.right <= 0 || r.bottom <= 0) continue;
+        var key =
+          Math.round(r.left) + ':' + Math.round(r.top) + ':' + Math.round(r.right) + ':' + Math.round(r.bottom);
+        if (seen[key]) continue;
+        seen[key] = true;
+        rects.push({
+          l: Math.round(r.left),
+          t: Math.round(r.top),
+          r: Math.round(r.right),
+          b: Math.round(r.bottom)
+        });
+      }
+
+      // Fallback: inspect direct portal wrappers inside #overlap-manager-root for custom TV popups/flyouts
+      if (rects.length === 0) {
+        for (var ci = 0; ci < root.children.length; ci++) {
+          var child = root.children[ci];
+          if (!child || child.nodeType !== 1 || isTooltipNode(child) || !isNodeVisible(child)) continue;
+          // Walk one or two levels deep to skip zero-size portal containers
+          var probe = [child];
+          if (child.children && child.children.length > 0 && child.children.length <= 6) {
+            for (var cj = 0; cj < child.children.length; cj++) {
+              probe.push(child.children[cj]);
+            }
+          }
+          for (var pi = 0; pi < probe.length; pi++) {
+            var cand = probe[pi];
+            if (!cand || cand.nodeType !== 1 || isTooltipNode(cand) || !isNodeVisible(cand)) continue;
+            var cr = cand.getBoundingClientRect();
+            if (cr.width < 88 || cr.height < 52) continue;
+            // Ignore full-viewport invisible backdrop wrappers unless they have a real background
+            if (cr.width >= window.innerWidth - 4 && cr.height >= window.innerHeight - 4) continue;
+            var ckey =
+              Math.round(cr.left) + ':' + Math.round(cr.top) + ':' + Math.round(cr.right) + ':' + Math.round(cr.bottom);
+            if (seen[ckey]) continue;
+            seen[ckey] = true;
+            rects.push({
+              l: Math.round(cr.left),
+              t: Math.round(cr.top),
+              r: Math.round(cr.right),
+              b: Math.round(cr.bottom)
+            });
+          }
+        }
+      }
+
+      // Merge any overlapping/nested popover rects (e.g. menuBox inside menuWrap) so every returned rect
+      // is pairwise disjoint for exact CSS clip-path: path(evenodd, ...) cutouts without parity cancellation.
+      var merged = true;
+      while (merged && rects.length > 1) {
+        merged = false;
+        for (var a = 0; a < rects.length && !merged; a++) {
+          for (var b = a + 1; b < rects.length; b++) {
+            var ra = rects[a];
+            var rb = rects[b];
+            if (ra.l <= rb.r + 2 && ra.r >= rb.l - 2 && ra.t <= rb.b + 2 && ra.b >= rb.t - 2) {
+              ra.l = Math.min(ra.l, rb.l);
+              ra.t = Math.min(ra.t, rb.t);
+              ra.r = Math.max(ra.r, rb.r);
+              ra.b = Math.max(ra.b, rb.b);
+              rects.splice(b, 1);
+              merged = true;
+              break;
+            }
+          }
+        }
+      }
+
+      return rects;
+    }
+
+    function readLegendToggleState() {
+      var wrap = document.querySelector('[data-qa-id="legend-sources-wrapper"]');
+      var toggler =
+        document.querySelector('[data-qa-id="legend-toggler"]') ||
+        document.querySelector('[data-name="legend-toggle-button"]');
+      var hasNativeToggler = false;
+      if (toggler && isNodeVisible(toggler)) {
+        var tr = toggler.getBoundingClientRect();
+        hasNativeToggler = tr.width > 4 && tr.height > 4;
+      }
+      var legendCollapsed = false;
+      if (wrap && typeof wrap.className === 'string' && wrap.className.indexOf('closed-') !== -1) {
+        legendCollapsed = true;
+      } else if (toggler) {
+        var lbl = String(toggler.getAttribute('aria-label') || toggler.title || '').toLowerCase();
+        if (lbl.indexOf('show') === 0) {
+          legendCollapsed = true;
+        }
+      }
+      return { hasNativeToggler: hasNativeToggler, legendCollapsed: legendCollapsed, wrap: wrap };
+    }
+
+    function reportTvUiStateNow() {
+      uiStateRaf = null;
+      if (!window.parent || window.parent === window) return;
+      attachUiObservers();
+      var lg = readLegendToggleState();
+      var rects = collectPopoverRects();
+      var rKey = '';
+      for (var i = 0; i < rects.length; i++) {
+        rKey += rects[i].l + ',' + rects[i].t + ',' + rects[i].r + ',' + rects[i].b + ';';
+      }
+      var stateKey = (lg.hasNativeToggler ? '1' : '0') + '|' + (lg.legendCollapsed ? '1' : '0') + '|' + rKey;
+      if (stateKey === lastUiStateKey) return;
+      lastUiStateKey = stateKey;
+      window.parent.postMessage(
+        {
+          type: 'deplyze:tv-ui-state',
+          hasNativeToggler: lg.hasNativeToggler,
+          legendCollapsed: lg.legendCollapsed,
+          popoverRects: rects
+        },
+        '*'
+      );
+    }
+
+    function scheduleTvUiStateReport() {
+      if (uiStateRaf !== null) return;
+      uiStateRaf = window.requestAnimationFrame(reportTvUiStateNow);
+    }
+
+    function attachUiObservers() {
+      if (typeof MutationObserver === 'undefined') return;
+
+      // 1. Observe #overlap-manager-root for dropdowns, drawing flyouts, context menus & modals
+      var overlap = document.getElementById('overlap-manager-root');
+      if (overlap && overlap !== observedOverlapRoot) {
+        if (overlapMo) overlapMo.disconnect();
+        observedOverlapRoot = overlap;
+        overlapMo = new MutationObserver(scheduleTvUiStateReport);
+        overlapMo.observe(overlap, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden']
+        });
+      }
+
+      // 2. Observe [data-qa-id="legend-sources-wrapper"] class & direct children (NEVER subtree -> zero tick overhead)
+      var wrap = document.querySelector('[data-qa-id="legend-sources-wrapper"]');
+      if (wrap && wrap !== observedSourcesWrap) {
+        if (sourcesWrapMo) sourcesWrapMo.disconnect();
+        observedSourcesWrap = wrap;
+        sourcesWrapMo = new MutationObserver(scheduleTvUiStateReport);
+        sourcesWrapMo.observe(wrap, {
+          attributes: true,
+          attributeFilter: ['class'],
+          childList: true
+        });
+      }
+
+      // 2b. Observe [data-qa-id="legend-toggler-wrapper"] so dynamically added/removed studies (e.g. loadContent)
+      //     immediately update hasNativeToggler without ever observing ticking .sources-* price spans
+      var togglerWrap = document.querySelector('[data-qa-id="legend-toggler-wrapper"]');
+      if (togglerWrap && togglerWrap !== observedTogglerWrap) {
+        if (togglerWrapMo) togglerWrapMo.disconnect();
+        observedTogglerWrap = togglerWrap;
+        togglerWrapMo = new MutationObserver(scheduleTvUiStateReport);
+        togglerWrapMo.observe(togglerWrap, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'style', 'aria-label', 'title']
+        });
+      }
+
+      // 3. Observe parent of legend-series-item (direct children only) so adding/removing all native studies updates hasNativeToggler
+      var seriesEl =
+        document.querySelector('[data-qa-id="legend-series-item"]') ||
+        document.querySelector('[data-name="legend-series-item"]');
+      var parentEl = seriesEl && seriesEl.parentElement ? seriesEl.parentElement : null;
+      if (parentEl && parentEl !== observedLegendParent) {
+        if (legendParentMo) legendParentMo.disconnect();
+        observedLegendParent = parentEl;
+        legendParentMo = new MutationObserver(scheduleTvUiStateReport);
+        legendParentMo.observe(parentEl, { childList: true });
+      }
+
+      // 4. Observe document.body direct children once so lazy-mounted #overlap-manager-root is caught immediately
+      if (!bodyMo && document.body) {
+        bodyMo = new MutationObserver(function () {
+          if (document.getElementById('overlap-manager-root') !== observedOverlapRoot) {
+            attachUiObservers();
+            scheduleTvUiStateReport();
+          }
+        });
+        bodyMo.observe(document.body, { childList: true });
+      }
+    }
+
+    // Immediate sync when user clicks native legend toggler or opens/closes any menu
+    document.addEventListener(
+      'click',
+      function (ev) {
+        var target = ev && ev.target && ev.target.closest ? ev.target : null;
+        if (target && target.closest('[data-qa-id="legend-toggler"], [data-name="legend-toggle-button"]')) {
+          scheduleTvUiStateReport();
+          window.setTimeout(reportTvUiStateNow, 60);
+        }
+      },
+      true
+    );
+
     function reportSeriesSlot(forceReady) {
       if (!window.parent || window.parent === window) return;
+      attachUiObservers();
+      scheduleTvUiStateReport();
       var seriesEl =
         document.querySelector('[data-qa-id="legend-series-item"]') ||
         document.querySelector('[data-name="legend-series-item"]');
@@ -111,6 +368,7 @@ const TV_LEGEND_OFFSET_SCRIPT: &str = r#"
 
     function init() {
       ensureStyleSheet();
+      attachUiObservers();
       if (document.documentElement && currentOffsetPx > 0) {
         document.documentElement.style.setProperty('--deplyze-paper-gap', currentOffsetPx + 'px');
       }
@@ -679,6 +937,7 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
         layers: 0,
         boxes: 0,
         profileBars: 0,
+        bandFills: 0,
         lines: 0,
         plots: 0,
         labels: 0,
@@ -894,33 +1153,117 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
           }
         }
 
-        // 3. Continuous Plots
+        // 2c. Band Fill Polygons (VWAP ±1σ fair value zone, channels, clouds — strictly below curves/lines)
+        if (Array.isArray(prim.bandFills) && prim.bandFills.length > 0) {
+          for (var bfi = 0; bfi < prim.bandFills.length; bfi++) {
+            var bf = prim.bandFills[bfi];
+            if (!bf || !bf.fillColor || !Array.isArray(bf.points) || bf.points.length < 2) continue;
+            var run = [];
+            var flushBandRun = function () {
+              if (run.length < 2) {
+                run.length = 0;
+                return;
+              }
+              var minX = Infinity;
+              var maxX = -Infinity;
+              var minY = Infinity;
+              var maxY = -Infinity;
+              for (var ri = 0; ri < run.length; ri++) {
+                var rp = run[ri];
+                if (rp.x < minX) minX = rp.x;
+                if (rp.x > maxX) maxX = rp.x;
+                if (rp.yu < minY) minY = rp.yu;
+                if (rp.yl < minY) minY = rp.yl;
+                if (rp.yu > maxY) maxY = rp.yu;
+                if (rp.yl > maxY) maxY = rp.yl;
+              }
+              if (maxX >= -4 && minX <= cssW + 4 && maxY >= -4 && minY <= cssH + 4) {
+                ctx.fillStyle = bf.fillColor;
+                ctx.beginPath();
+                ctx.moveTo(run[0].x, run[0].yu);
+                for (var u = 1; u < run.length; u++) {
+                  ctx.lineTo(run[u].x, run[u].yu);
+                }
+                for (var d = run.length - 1; d >= 0; d--) {
+                  ctx.lineTo(run[d].x, run[d].yl);
+                }
+                ctx.closePath();
+                ctx.fill();
+                stats.bandFills += 1;
+              }
+              run.length = 0;
+            };
+
+            for (var bfpi = 0; bfpi < bf.points.length; bfpi++) {
+              var bfp = bf.points[bfpi];
+              if (!bfp) {
+                flushBandRun();
+                continue;
+              }
+              var bfx = xOf(bfp.xIndex, bfp.xTime);
+              var bfyu = yOf(bfp.upperPrice);
+              var bfyl = yOf(bfp.lowerPrice);
+              if (!isFinite(bfx) || !isFinite(bfyu) || !isFinite(bfyl)) {
+                flushBandRun();
+                continue;
+              }
+              run.push({ x: bfx, yu: bfyu, yl: bfyl });
+            }
+            flushBandRun();
+          }
+        }
+
+        // 3. Continuous / Segmented / Stepped Polylines (VWAP, bands, Donchian, trailing stops)
         if (Array.isArray(prim.plots)) {
           for (var pi = 0; pi < prim.plots.length; pi++) {
             var pl = prim.plots[pi];
             if (!pl || !Array.isArray(pl.points) || pl.points.length < 2) continue;
+            var isStepped = pl.stepped === true;
+            ctx.lineJoin = isStepped ? 'miter' : 'round';
+            ctx.lineCap = isStepped ? 'butt' : 'round';
             ctx.strokeStyle = pl.color || '#FAFAFA';
             ctx.lineWidth = typeof pl.width === 'number' ? pl.width : 1.5;
             applyLineDash(ctx, pl.style || 'solid');
             ctx.beginPath();
             var started = false;
+            var segPoints = 0;
+            var drewAny = false;
+            var prevPy = NaN;
             for (var pti = 0; pti < pl.points.length; pti++) {
               var pt = pl.points[pti];
+              if (!pt || pt.price === null || typeof pt.price !== 'number') {
+                started = false;
+                segPoints = 0;
+                prevPy = NaN;
+                continue;
+              }
               var px = xOf(pt.xIndex, pt.xTime);
               var py = yOf(pt.price);
               if (!isFinite(px) || !isFinite(py)) {
                 started = false;
+                segPoints = 0;
+                prevPy = NaN;
                 continue;
               }
               if (!started) {
                 ctx.moveTo(px, py);
                 started = true;
+                segPoints = 1;
+                prevPy = py;
               } else {
+                if (isStepped && isFinite(prevPy)) {
+                  ctx.lineTo(px, prevPy);
+                }
                 ctx.lineTo(px, py);
+                segPoints += 1;
+                prevPy = py;
+                if (segPoints >= 2) drewAny = true;
               }
             }
-            ctx.stroke();
-            stats.plots += 1;
+            if (drewAny) {
+              ctx.stroke();
+              stats.plots += 1;
+            }
           }
         }
 
@@ -959,7 +1302,8 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
           for (var mi = 0; mi < prim.markers.length; mi++) {
             var mk = prim.markers[mi];
             var mx = xOf(mk.xIndex, mk.xTime);
-            var my = yOf(mk.yPrice);
+            var baseMy = yOf(mk.yPrice);
+            var my = baseMy + (typeof mk.offsetPx === 'number' && isFinite(mk.offsetPx) ? mk.offsetPx : 0);
             if (!isFinite(mx) || !isFinite(my) || mx < -10 || mx > cssW + 10 || my < -10 || my > cssH + 10) continue;
             var r = typeof mk.size === 'number' ? mk.size : 3.5;
             ctx.fillStyle = mk.color || '#FAFAFA';
@@ -988,14 +1332,55 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
           }
         }
 
-        // 6. Labels (BOS, CHoCH, Strong/Weak High/Low, HH/LH/LL/HL, Premium/Discount/Equilibrium)
+        // 6. Labels (BOS, CHoCH, Strong/Weak High/Low, HH/LH/LL/HL, Premium/Discount/Equilibrium, nVWAP, Auto AVWAP)
         if (Array.isArray(prim.labels)) {
           ctx.setLineDash([]);
+          // Pre-resolve vertical collision offsets (~12px) for grouped right-side labels (e.g. Auto AVWAP H/L/V)
+          var resolvedLabelY = {};
+          var overlapGroups = {};
+          for (var gbi = 0; gbi < prim.labels.length; gbi++) {
+            var glb = prim.labels[gbi];
+            if (!glb || !glb.text || !glb.avoidOverlapGroup) continue;
+            var gty = yOf(glb.yPrice);
+            if (!isFinite(gty) || gty < -20 || gty > cssH + 20) continue;
+            var gKey = String(glb.avoidOverlapGroup);
+            if (!overlapGroups[gKey]) overlapGroups[gKey] = [];
+            overlapGroups[gKey].push({ idx: gbi, y: gty });
+          }
+          for (var ogk in overlapGroups) {
+            if (!Object.prototype.hasOwnProperty.call(overlapGroups, ogk)) continue;
+            var grp = overlapGroups[ogk];
+            if (grp.length < 2) continue;
+            grp.sort(function (a, b) {
+              return a.y - b.y;
+            });
+            var minGap = 12;
+            var topBound = 10;
+            var botBound = Math.max(topBound, cssH - 10);
+            grp[0].y = Math.max(topBound, Math.min(botBound, grp[0].y));
+            for (var gi = 1; gi < grp.length; gi++) {
+              if (grp[gi].y < grp[gi - 1].y + minGap) {
+                grp[gi].y = grp[gi - 1].y + minGap;
+              }
+            }
+            if (grp[grp.length - 1].y > botBound) {
+              grp[grp.length - 1].y = botBound;
+              for (var gj = grp.length - 2; gj >= 0; gj--) {
+                if (grp[gj].y > grp[gj + 1].y - minGap) {
+                  grp[gj].y = Math.max(topBound, grp[gj + 1].y - minGap);
+                }
+              }
+            }
+            for (var gk = 0; gk < grp.length; gk++) {
+              resolvedLabelY[grp[gk].idx] = grp[gk].y;
+            }
+          }
+
           for (var lbi = 0; lbi < prim.labels.length; lbi++) {
             var lb = prim.labels[lbi];
             if (!lb || !lb.text) continue;
             var tx = xOf(lb.xIndex, lb.xTime);
-            var ty = yOf(lb.yPrice);
+            var ty = typeof resolvedLabelY[lbi] === 'number' ? resolvedLabelY[lbi] : yOf(lb.yPrice);
             if (!isFinite(tx) || !isFinite(ty)) continue;
             if (ty < -20 || ty > cssH + 20) continue;
 
@@ -1027,7 +1412,7 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
               ctx.textAlign = 'left';
               ctx.textBaseline = 'middle';
               drawX = tx + 5;
-              if (drawX + textW > cssW - 4 && tx <= cssW + 240) {
+              if (drawX + textW > cssW - 6 && (lb.clampRight === true || tx <= cssW + 240)) {
                 ctx.textAlign = 'right';
                 drawX = cssW - 6;
               }
@@ -1035,6 +1420,14 @@ const TV_CHART_PERSISTENCE_SCRIPT: &str = r##"
               ctx.textAlign = 'right';
               ctx.textBaseline = 'middle';
               drawX = tx - 5;
+            } else if (anchor === 'rightEdge') {
+              // Right-aligned cleanly inside plot right edge (e.g. active nVWAP / nW-VWAP labels)
+              // Skip if the level's origin candle is still in the future relative to the visible viewport
+              if (tx > cssW - 4) continue;
+              ctx.textAlign = 'right';
+              ctx.textBaseline = 'bottom';
+              drawX = cssW - 6;
+              drawY = ty - 2;
             } else {
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';

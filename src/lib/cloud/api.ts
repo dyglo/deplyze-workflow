@@ -324,11 +324,11 @@ export async function exportWeeklyReview(
   const fullRoutineDays = routineDays.filter(([, r]) => r.total > 0 && r.done >= r.total).length;
   const activeRoutineDays = routineDays.filter(([, r]) => r.done > 0).length;
 
-  const fileStem = `DeplyzeWorkflow-Review-${win.startIso}-to-${win.endIso}`;
+  const fileStem = `DeplyzeView-Review-${win.startIso}-to-${win.endIso}`;
 
   if (format === 'md') {
     const lines: string[] = [];
-    lines.push(`# DeplyzeWorkflow Trading Review`);
+    lines.push(`# DeplyzeView Trading Review`);
     lines.push(`**Period:** ${win.label}`);
     lines.push('');
     lines.push(`## Playbook Edge Summary`);
@@ -488,7 +488,7 @@ export async function exportWeeklyReview(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>DeplyzeWorkflow Review — ${escapeHtml(win.label)}</title>
+<title>DeplyzeView Review — ${escapeHtml(win.label)}</title>
 <style>
   :root { color-scheme: light; }
   body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #131722; background: #f8f9fb; margin: 0; padding: 32px 20px; line-height: 1.5; }
@@ -519,7 +519,7 @@ export async function exportWeeklyReview(
 <body>
   <div class="wrap">
     <header>
-      <h1>DeplyzeWorkflow Trading Review</h1>
+      <h1>DeplyzeView Trading Review</h1>
       <div class="period">${escapeHtml(win.label)}</div>
     </header>
     <section class="stats">

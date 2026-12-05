@@ -159,8 +159,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
       200,
       {
         status: 'ok',
-        service: 'deplyzeworkflow-api',
-        version: '0.1.35',
+        service: 'deplyzeview-api',
+        version: '0.1.38',
         fredConfigured: Boolean(process.env.FRED_API_KEY),
         deepseekConfigured: isDeepSeekConfigured(),
         tavilyConfigured: isTavilyConfigured(),
@@ -175,8 +175,8 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise
 
   if (req.method === 'GET' && pathname === '/') {
     sendJson(res, 200, {
-      name: 'DeplyzeWorkflow API',
-      version: '0.1.35',
+      name: 'DeplyzeView API',
+      version: '0.1.38',
       endpoints: [
         'GET /health',
         'GET /api/calendar/week?start=YYYY-MM-DD&tz=Africa/Nairobi',
@@ -684,7 +684,7 @@ const server = createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`DeplyzeWorkflow API listening on http://${HOST}:${PORT}`);
+  console.log(`DeplyzeView API listening on http://${HOST}:${PORT}`);
 });
 
 function shutdown(signal: string) {

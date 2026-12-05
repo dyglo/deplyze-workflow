@@ -12,12 +12,22 @@
   import type { AppliedIndicatorInstance, IndicatorLegendValue } from './types';
   import { requestOpenIndicatorSettings } from './uiBus';
 
+  interface TvPopoverRect {
+    l: number;
+    t: number;
+    r: number;
+    b: number;
+  }
+
   interface Props {
     theme: 'dark' | 'light';
     paneId: string;
     leftToolbarCollapsed?: boolean;
     legendSlot?: { top: number; left: number } | null;
     topOffsetPx?: number;
+    popoverRects?: TvPopoverRect[];
+    hasNativeToggler?: boolean;
+    nativeLegendCollapsed?: boolean;
     onHeightChange?: (heightPx: number) => void;
   }
 
@@ -27,11 +37,15 @@
     leftToolbarCollapsed = false,
     legendSlot = null,
     topOffsetPx = 0,
+    popoverRects = [],
+    hasNativeToggler = false,
+    nativeLegendCollapsed = false,
     onHeightChange
   }: Props = $props();
 
   let instances = $state<AppliedIndicatorInstance[]>([]);
   let legendVersion = $state(0);
+  let localCollapsed = $state(false);
 
   onMount(() => {
     const unsubStore = subscribeBuiltinIndicators(() => {
@@ -60,9 +74,33 @@
     }));
   });
 
+  // Keep local fallback collapse state synced if native TV toggler appears/disappears
+  $effect(() => {
+    if (hasNativeToggler) {
+      localCollapsed = nativeLegendCollapsed;
+    }
+  });
+
+  const isCollapsed = $derived(hasNativeToggler ? nativeLegendCollapsed : localCollapsed);
+
   const topPx = $derived((legendSlot ? legendSlot.top : 70) + topOffsetPx);
   const leftPx = $derived(legendSlot ? legendSlot.left : leftToolbarCollapsed ? 14 : 61);
-  const reservedHeightPx = $derived(rows.length > 0 ? rows.length * 22 + 4 : 0);
+  const reservedHeightPx = $derived(rows.length > 0 && !isCollapsed ? rows.length * 22 + 4 : 0);
+
+  const popoverClipPath = $derived.by(() => {
+    if (!popoverRects || popoverRects.length === 0) return '';
+    const holes: string[] = [];
+    for (const p of popoverRects) {
+      const x1 = Math.round(p.l - leftPx - 1);
+      const y1 = Math.round(p.t - topPx - 1);
+      const x2 = Math.round(p.r - leftPx + 1);
+      const y2 = Math.round(p.b - topPx + 1);
+      if (x2 <= -8 || y2 <= -8) continue;
+      holes.push(`M${x1} ${y1} H${x2} V${y2} H${x1} Z`);
+    }
+    if (holes.length === 0) return '';
+    return `path(evenodd, "M-16 -16 H4000 V4000 H-16 Z ${holes.join(' ')}")`;
+  });
 
   let lastReportedHeight = -1;
   $effect(() => {
@@ -82,86 +120,104 @@
   });
 </script>
 
-{#if rows.length > 0}
+{#if rows.length > 0 && (!isCollapsed || !hasNativeToggler)}
   <div
     class="builtin-legend"
     class:light={theme === 'light'}
     style:top="{topPx}px"
     style:left="{leftPx}px"
+    style:clip-path={popoverClipPath || undefined}
     role="region"
     aria-label="Built-in chart indicators"
   >
-    {#each rows as row (row.inst.instanceId)}
-      <div class="legend-row" class:muted={!row.inst.visible}>
-        <button
-          class="legend-title-btn"
-          type="button"
-          title="Open indicator settings"
-          onclick={() => requestOpenIndicatorSettings(paneId, row.inst.instanceId)}
-        >
-          <span class="legend-name">{row.title}</span>
-        </button>
-
-        {#if row.values.length > 0}
-          <div class="legend-vals">
-            {#each row.values as val, vi (vi)}
-              <span class="legend-val">
-                {#if val.label}<span class="lv-k">{val.label}</span>{/if}
-                <span class="lv-v" style:color={theme === 'dark' ? val.color : undefined}>{val.value}</span>
-              </span>
-            {/each}
-          </div>
-        {/if}
-
-        <div class="legend-actions">
+    {#if !isCollapsed}
+      {#each rows as row (row.inst.instanceId)}
+        <div class="legend-row" class:muted={!row.inst.visible}>
           <button
-            class="la-btn"
-            class:always={!row.inst.visible}
+            class="legend-title-btn"
             type="button"
-            title={row.inst.visible ? 'Hide indicator' : 'Show indicator'}
-            aria-label={row.inst.visible ? `Hide ${row.title}` : `Show ${row.title}`}
-            onclick={() => togglePaneIndicatorVisible(paneId, row.inst.instanceId)}
-          >
-            {#if row.inst.visible}
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M2 8s2.3-4 6-4 6 4 6 4-2.3 4-6 4-6-4-6-4Z" />
-                <circle cx="8" cy="8" r="1.7" />
-              </svg>
-            {:else}
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path d="M2 8s2.3-4 6-4 6 4 6 4-2.3 4-6 4-6-4-6-4Z" />
-                <path d="m3 3 10 10" />
-              </svg>
-            {/if}
-          </button>
-
-          <button
-            class="la-btn"
-            type="button"
-            title="Indicator settings"
-            aria-label={`Settings for ${row.title}`}
+            title="Open indicator settings"
             onclick={() => requestOpenIndicatorSettings(paneId, row.inst.instanceId)}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M6 3.2h4a1 1 0 0 1 .9.5l1.9 3.3a1 1 0 0 1 0 1l-1.9 3.3a1 1 0 0 1-.9.5H6a1 1 0 0 1-.9-.5L3.2 8a1 1 0 0 1 0-1l1.9-3.3A1 1 0 0 1 6 3.2Z" />
-              <circle cx="8" cy="7.5" r="1.8" />
-            </svg>
+            <span class="legend-name">{row.title}</span>
           </button>
 
-          <button
-            class="la-btn danger"
-            type="button"
-            title="Remove indicator"
-            aria-label={`Remove ${row.title}`}
-            onclick={() => removePaneIndicator(paneId, row.inst.instanceId)}
-          >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6" />
-            </svg>
-          </button>
+          {#if row.values.length > 0}
+            <div class="legend-vals">
+              {#each row.values as val, vi (vi)}
+                <span class="legend-val">
+                  {#if val.label}<span class="lv-k">{val.label}</span>{/if}
+                  <span class="lv-v" style:color={theme === 'dark' ? val.color : undefined}>{val.value}</span>
+                </span>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="legend-actions">
+            <button
+              class="la-btn"
+              class:always={!row.inst.visible}
+              type="button"
+              title={row.inst.visible ? 'Hide indicator' : 'Show indicator'}
+              aria-label={row.inst.visible ? `Hide ${row.title}` : `Show ${row.title}`}
+              onclick={() => togglePaneIndicatorVisible(paneId, row.inst.instanceId)}
+            >
+              {#if row.inst.visible}
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2 8s2.3-4 6-4 6 4 6 4-2.3 4-6 4-6-4-6-4Z" />
+                  <circle cx="8" cy="8" r="1.7" />
+                </svg>
+              {:else}
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2 8s2.3-4 6-4 6 4 6 4-2.3 4-6 4-6-4-6-4Z" />
+                  <path d="m3 3 10 10" />
+                </svg>
+              {/if}
+            </button>
+
+            <button
+              class="la-btn"
+              type="button"
+              title="Indicator settings"
+              aria-label={`Settings for ${row.title}`}
+              onclick={() => requestOpenIndicatorSettings(paneId, row.inst.instanceId)}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6 3.2h4a1 1 0 0 1 .9.5l1.9 3.3a1 1 0 0 1 0 1l-1.9 3.3a1 1 0 0 1-.9.5H6a1 1 0 0 1-.9-.5L3.2 8a1 1 0 0 1 0-1l1.9-3.3A1 1 0 0 1 6 3.2Z" />
+                <circle cx="8" cy="7.5" r="1.8" />
+              </svg>
+            </button>
+
+            <button
+              class="la-btn danger"
+              type="button"
+              title="Remove indicator"
+              aria-label={`Remove ${row.title}`}
+              onclick={() => removePaneIndicator(paneId, row.inst.instanceId)}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="m4.2 4.2 7.6 7.6M11.8 4.2l-7.6 7.6" />
+              </svg>
+            </button>
+          </div>
         </div>
-      </div>
-    {/each}
+      {/each}
+    {/if}
+
+    {#if !hasNativeToggler}
+      <button
+        class="fallback-toggler"
+        class:collapsed={isCollapsed}
+        type="button"
+        title={isCollapsed ? 'Show indicators legend' : 'Hide indicators legend'}
+        aria-label={isCollapsed ? 'Show indicators legend' : 'Hide indicators legend'}
+        onclick={() => (localCollapsed = !localCollapsed)}
+      >
+        <svg viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M2.5 7.5 6 4 9.5 7.5" />
+        </svg>
+      </button>
+    {/if}
   </div>
 {/if}
 
@@ -292,6 +348,54 @@
 
   .la-btn.danger:hover {
     color: #f23645;
+  }
+
+  .fallback-toggler {
+    pointer-events: auto;
+    margin-top: 2px;
+    width: 29px;
+    height: 21px;
+    padding: 0;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(18, 18, 18, 0.85);
+    color: #b2b5be;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+  }
+
+  .fallback-toggler:hover {
+    background: rgba(34, 34, 34, 0.96);
+    border-color: rgba(255, 255, 255, 0.24);
+    color: #fafafa;
+  }
+
+  .builtin-legend.light .fallback-toggler {
+    background: rgba(255, 255, 255, 0.9);
+    border-color: rgba(19, 23, 34, 0.16);
+    color: #434651;
+  }
+
+  .builtin-legend.light .fallback-toggler:hover {
+    background: #ffffff;
+    color: #131722;
+  }
+
+  .fallback-toggler svg {
+    width: 11px;
+    height: 11px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: transform 120ms ease;
+  }
+
+  .fallback-toggler.collapsed svg {
+    transform: rotate(180deg);
   }
 
   .la-btn svg {

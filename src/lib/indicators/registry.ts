@@ -1,5 +1,9 @@
 import type { RgbaColor } from '../settings/chartSettings';
 import { makeWorkspaceId } from '../workspace/storage';
+import { AUTO_ANCHORED_VWAP_INDICATOR } from './autoAnchoredVwap';
+import { INSTITUTIONAL_DONCHIAN_INDICATOR } from './institutionalDonchian';
+import { INSTITUTIONAL_VWAP_INDICATOR } from './institutionalVwap';
+import { SESSIONS_AND_LEVELS_INDICATOR } from './sessionsAndLevels';
 import { SMC_STRUCTURE_OB_INDICATOR } from './smcStructureOb';
 import { VOLUME_PROFILE_FIXED_RANGE_INDICATOR } from './volumeProfileFixedRange';
 import type {
@@ -10,7 +14,11 @@ import type {
 
 export const BUILTIN_INDICATORS: readonly BuiltinIndicatorDefinition[] = [
   SMC_STRUCTURE_OB_INDICATOR,
-  VOLUME_PROFILE_FIXED_RANGE_INDICATOR
+  VOLUME_PROFILE_FIXED_RANGE_INDICATOR,
+  INSTITUTIONAL_VWAP_INDICATOR,
+  INSTITUTIONAL_DONCHIAN_INDICATOR,
+  AUTO_ANCHORED_VWAP_INDICATOR,
+  SESSIONS_AND_LEVELS_INDICATOR
 ];
 
 const BY_ID = new Map<string, BuiltinIndicatorDefinition>(

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Repeatable end-to-end verification for DeplyzeWorkflow chart persistence.
+ * Repeatable end-to-end verification for DeplyzeView chart persistence.
  *
  * Extracts the exact `TV_CHART_PERSISTENCE_SCRIPT` from `src-tauri/src/lib.rs`,
  * injects it into headless Chrome/Edge via CDP `Page.addScriptToEvaluateOnNewDocument`
@@ -37,8 +37,20 @@ function loadBuiltinIndicatorModules() {
       contents: `
         import { SMC_STRUCTURE_OB_INDICATOR } from './src/lib/indicators/smcStructureOb';
         import { VOLUME_PROFILE_FIXED_RANGE_INDICATOR } from './src/lib/indicators/volumeProfileFixedRange';
+        import { INSTITUTIONAL_VWAP_INDICATOR } from './src/lib/indicators/institutionalVwap';
+        import { INSTITUTIONAL_DONCHIAN_INDICATOR } from './src/lib/indicators/institutionalDonchian';
+        import { AUTO_ANCHORED_VWAP_INDICATOR } from './src/lib/indicators/autoAnchoredVwap';
+        import { SESSIONS_AND_LEVELS_INDICATOR } from './src/lib/indicators/sessionsAndLevels';
         import { createDefaultIndicatorInstance } from './src/lib/indicators/registry';
-        export { SMC_STRUCTURE_OB_INDICATOR, VOLUME_PROFILE_FIXED_RANGE_INDICATOR, createDefaultIndicatorInstance };
+        export {
+          SMC_STRUCTURE_OB_INDICATOR,
+          VOLUME_PROFILE_FIXED_RANGE_INDICATOR,
+          INSTITUTIONAL_VWAP_INDICATOR,
+          INSTITUTIONAL_DONCHIAN_INDICATOR,
+          AUTO_ANCHORED_VWAP_INDICATOR,
+          SESSIONS_AND_LEVELS_INDICATOR,
+          createDefaultIndicatorInstance
+        };
       `,
       resolveDir: REPO_ROOT,
       loader: 'ts'
@@ -91,6 +103,17 @@ function findBrowserExecutable() {
   throw new Error(
     'No Chrome/Edge executable found. Set CHROME_PATH or EDGE_PATH environment variable.'
   );
+}
+
+function extractLegendScriptFromRust() {
+  const src = fs.readFileSync(LIB_RS_PATH, 'utf8');
+  const match = src.match(
+    /const\s+TV_LEGEND_OFFSET_SCRIPT:\s*&str\s*=\s*r#"([\s\S]*?)"#;/
+  );
+  if (!match || !match[1]) {
+    throw new Error(`Could not extract TV_LEGEND_OFFSET_SCRIPT from ${LIB_RS_PATH}`);
+  }
+  return match[1];
 }
 
 function extractBridgeScriptFromRust() {
@@ -180,7 +203,7 @@ function createHostHtml() {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>DeplyzeWorkflow Chart Persistence Verification</title>
+  <title>DeplyzeView Chart Persistence Verification</title>
   <style>
     html, body, #chart-container { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
   </style>
@@ -192,6 +215,7 @@ function createHostHtml() {
     window.__hostState = {
       readyCount: 0,
       lastReady: null,
+      lastUiState: null,
       events: [],
       errors: [],
       pending: new Map(),
@@ -203,6 +227,8 @@ function createHostHtml() {
       if (d.type === 'deplyze:chart-bridge-ready') {
         window.__hostState.readyCount += 1;
         window.__hostState.lastReady = d;
+      } else if (d.type === 'deplyze:tv-ui-state') {
+        window.__hostState.lastUiState = d;
       } else if (d.type === 'deplyze:chart-bridge-error') {
         window.__hostState.errors.push(d);
       } else if (d.type === 'deplyze:chart-state-changed') {
@@ -262,6 +288,7 @@ function assert(cond, message) {
 }
 
 async function run() {
+  const legendScript = extractLegendScriptFromRust();
   const bridgeScript = extractBridgeScriptFromRust();
   const browserExe = findBrowserExecutable();
   const httpPort = await getFreePort();
@@ -336,6 +363,11 @@ async function run() {
         try {
           await cdp.send('Page.enable', {}, sid);
           await cdp.send('Runtime.enable', {}, sid);
+          await cdp.send(
+            'Page.addScriptToEvaluateOnNewDocument',
+            { source: legendScript },
+            sid
+          );
           await cdp.send(
             'Page.addScriptToEvaluateOnNewDocument',
             { source: bridgeScript },
@@ -544,6 +576,9 @@ async function run() {
 
       return { created, hasEma: !!ema, hasRsi: !!rsi };
     })()`);
+
+    // Allow RSI sub-pane layout to settle before measuring main canvas & clicking Trendline tool
+    await sleep(350);
 
     // Also create a real mouse/toolbar-drawn Trendline via CDP Input.dispatchMouseEvent
     const uiTargets = await evalTv(`(() => {
@@ -860,14 +895,31 @@ async function run() {
       `bars=${ov.barsCount}, canvas=${ov.stats.canvasWidth}x${ov.stats.canvasHeight}, belowTopCanvas=${ov.stats.belowTopCanvas}`
     );
 
-    // 11. SMC + VP Fixed Range Multi-Layer Parity: Fresh Add vs TF Switch (60 -> 15 -> 60) vs Persisted Reload (with EMA 50)
+    // 11. 6-Indicator Multi-Layer Parity (SMC + VP + Inst VWAP + Inst Donchian + Auto AVWAP + Sessions & Levels):
+    //     4H (Weekly Auto, no session/DO clutter) -> 1H (Daily Auto + sessions/DO) -> 15m -> 5m -> 1H vs Persisted Reload (with EMA 50)
     const {
       SMC_STRUCTURE_OB_INDICATOR,
       VOLUME_PROFILE_FIXED_RANGE_INDICATOR,
+      INSTITUTIONAL_VWAP_INDICATOR,
+      INSTITUTIONAL_DONCHIAN_INDICATOR,
+      AUTO_ANCHORED_VWAP_INDICATOR,
+      SESSIONS_AND_LEVELS_INDICATOR,
       createDefaultIndicatorInstance
     } = loadBuiltinIndicatorModules();
     const smcInst = createDefaultIndicatorInstance(SMC_STRUCTURE_OB_INDICATOR);
     const vpInst = createDefaultIndicatorInstance(VOLUME_PROFILE_FIXED_RANGE_INDICATOR);
+    const vwapInst = createDefaultIndicatorInstance(INSTITUTIONAL_VWAP_INDICATOR);
+    const donchianInst = createDefaultIndicatorInstance(INSTITUTIONAL_DONCHIAN_INDICATOR);
+    const avwapInst = createDefaultIndicatorInstance(AUTO_ANCHORED_VWAP_INDICATOR);
+    const sessionsInst = createDefaultIndicatorInstance(SESSIONS_AND_LEVELS_INDICATOR);
+    const donchianActiveInst = {
+      ...createDefaultIndicatorInstance(INSTITUTIONAL_DONCHIAN_INDICATOR),
+      inputs: {
+        ...donchianInst.inputs,
+        exitMode: 'Active Stop',
+        showFlips: true
+      }
+    };
 
     const tuplesToBars = (tuples) => {
       const byTime = new Map();
@@ -897,8 +949,8 @@ async function run() {
       throw new Error(`Timed out waiting for >=${minBars} warmed bars on interval=${expectedInterval}`);
     };
 
-    const computeAndVerifySmcOnLiveChart = async (label, expectedInterval) => {
-      const data = await waitWarmedBarsForInterval(expectedInterval, 350);
+    const computeAndVerifySmcOnLiveChart = async (label, expectedInterval, minBars = 500) => {
+      const data = await waitWarmedBarsForInterval(expectedInterval, minBars);
       const ctx = {
         symbol: data.symbol,
         interval: data.interval,
@@ -906,6 +958,11 @@ async function run() {
       };
       const prim = SMC_STRUCTURE_OB_INDICATOR.compute(data.bars, smcInst, ctx);
       const vpPrim = VOLUME_PROFILE_FIXED_RANGE_INDICATOR.compute(data.bars, vpInst, ctx);
+      const vwapPrim = INSTITUTIONAL_VWAP_INDICATOR.compute(data.bars, vwapInst, ctx);
+      const donchianPrim = INSTITUTIONAL_DONCHIAN_INDICATOR.compute(data.bars, donchianInst, ctx);
+      const donchianActivePrim = INSTITUTIONAL_DONCHIAN_INDICATOR.compute(data.bars, donchianActiveInst, ctx);
+      const avwapPrim = AUTO_ANCHORED_VWAP_INDICATOR.compute(data.bars, avwapInst, ctx);
+      const sessionsPrim = SESSIONS_AND_LEVELS_INDICATOR.compute(data.bars, sessionsInst, ctx);
       assert(
         Array.isArray(vpPrim.profileBars) && vpPrim.profileBars.length >= 10,
         `${label}: expected VP profileBars >= 10, got ${vpPrim.profileBars?.length ?? 0}`
@@ -914,6 +971,52 @@ async function run() {
         vpPrim.lines.length === 3 && vpPrim.labels.length === 1 && vpPrim.legendValues?.length === 3,
         `${label}: expected VP 3 lines (VAH/VAL/POC), 1 POC badge, 3 legend values`
       );
+      const expectedAnchorBadge = expectedInterval === '240' || expectedInterval === 'D' ? 'W' : 'D';
+      assert(
+        Array.isArray(vwapPrim.bandFills) && vwapPrim.bandFills.length >= 1 && vwapPrim.plots.length >= 5,
+        `${label}: expected Inst VWAP bandFills>=1 & plots>=5, got bandFills=${vwapPrim.bandFills?.length ?? 0}, plots=${vwapPrim.plots.length}`
+      );
+      assert(
+        vwapPrim.legendValues?.length === 4 && vwapPrim.legendValues[0].value === expectedAnchorBadge,
+        `${label}: expected Inst VWAP anchor '${expectedAnchorBadge}', got ${JSON.stringify(vwapPrim.legendValues)}`
+      );
+      assert(
+        donchianPrim.plots.length === 3 &&
+          donchianPrim.bandFills?.length === 1 &&
+          donchianPrim.markers.length === 0 &&
+          donchianPrim.legendValues?.length === 3,
+        `${label}: expected default Inst Donchian 3-line channel (Upper/Mid/Lower + 1 fill, 0 markers), got plots=${donchianPrim.plots.length}, fills=${donchianPrim.bandFills?.length ?? 0}, markers=${donchianPrim.markers.length}, legend=${JSON.stringify(donchianPrim.legendValues)}`
+      );
+      assert(
+        donchianActivePrim.plots.some((p) => p.stepped === true) &&
+          donchianActivePrim.markers.length >= 1 &&
+          donchianActivePrim.legendValues?.some((v) => v.label === 'Trail'),
+        `${label}: expected Active Stop Inst Donchian stepped trail + breakout markers + Trail legend`
+      );
+      assert(
+        avwapPrim.plots.length >= 2 &&
+          avwapPrim.markers.length === 2 &&
+          avwapPrim.labels.length >= 2 &&
+          avwapPrim.legendValues &&
+          avwapPrim.legendValues.length >= 2,
+        `${label}: expected Auto AVWAP >=2 curves, 2 origin dots, >=2 right labels & legend values, got plots=${avwapPrim.plots.length}, markers=${avwapPrim.markers.length}, labels=${avwapPrim.labels.length}`
+      );
+      const sessLblTexts = sessionsPrim.labels.map((l) => l.text);
+      if (expectedInterval === '240' || expectedInterval === 'D') {
+        assert(
+          !sessLblTexts.some((t) => t === 'DO' || t.includes('Asia') || t.includes('LDN') || t.includes('NY')),
+          `${label}: Sessions & Levels must hide DO and session rays on >1H, got ${JSON.stringify(sessLblTexts)}`
+        );
+        assert(
+          sessLblTexts.some((t) => t.startsWith('PWH')) && sessLblTexts.some((t) => t.startsWith('PDH')),
+          `${label}: expected PWH & PDH on 4H, got ${JSON.stringify(sessLblTexts)}`
+        );
+      } else {
+        assert(
+          sessLblTexts.includes('DO') && sessLblTexts.some((t) => t.startsWith('PDH')),
+          `${label}: expected DO & PDH on <=1H, got ${JSON.stringify(sessLblTexts)}`
+        );
+      }
 
       const layerPayload = JSON.stringify([
         {
@@ -927,6 +1030,30 @@ async function run() {
           indicatorId: vpInst.indicatorId,
           visible: true,
           primitives: vpPrim
+        },
+        {
+          instanceId: vwapInst.instanceId,
+          indicatorId: vwapInst.indicatorId,
+          visible: true,
+          primitives: vwapPrim
+        },
+        {
+          instanceId: donchianInst.instanceId,
+          indicatorId: donchianInst.indicatorId,
+          visible: true,
+          primitives: donchianPrim
+        },
+        {
+          instanceId: avwapInst.instanceId,
+          indicatorId: avwapInst.indicatorId,
+          visible: true,
+          primitives: avwapPrim
+        },
+        {
+          instanceId: sessionsInst.instanceId,
+          indicatorId: sessionsInst.indicatorId,
+          visible: true,
+          primitives: sessionsPrim
         }
       ]);
       const rResp = await evalPage(
@@ -934,14 +1061,25 @@ async function run() {
       );
       assert(rResp?.ok, `${label}: render failed (${rResp?.error})`);
       assert(
-        rResp.stats?.layers === 2 && rResp.stats?.profileBars > 0 && rResp.stats?.belowTopCanvas === true,
-        `${label}: expected 2 painted layers (SMC + VP) below crosshair, got ${JSON.stringify(rResp.stats)}`
+        rResp.stats?.layers === 6 &&
+          rResp.stats?.profileBars > 0 &&
+          rResp.stats?.bandFills >= 2 &&
+          rResp.stats?.plots >= 10 &&
+          rResp.stats?.markers >= 2 &&
+          rResp.stats?.belowTopCanvas === true,
+        `${label}: expected 6 painted layers below crosshair, got ${JSON.stringify(rResp.stats)}`
       );
 
-      // Verify X-coordinate alignment of top OB & VP left-anchor via timePointToIndex vs tvBarIndex
+      // Verify X-coordinate alignment of top OB, VP left-anchor, VWAP, Donchian, Auto AVWAP & Sessions PDH via timePointToIndex vs tvBarIndex
       const firstBox = prim.boxes[0] || null;
       assert(firstBox && typeof firstBox.leftTime === 'number', `${label}: expected at least 1 Order Block with leftTime`);
       const pocLine = vpPrim.lines[vpPrim.lines.length - 1];
+      const vwapPlot = vwapPrim.plots[vwapPrim.plots.length - 1];
+      const vwapLastPt = vwapPlot.points[vwapPlot.points.length - 1];
+      const donchianPlot = donchianPrim.plots[donchianPrim.plots.length - 1];
+      const donchianLastPt = donchianPlot.points[donchianPlot.points.length - 1];
+      const avwapAnchorPt = avwapPrim.plots[avwapPrim.plots.length - 1].points[0];
+      const sessLine = sessionsPrim.lines[0];
       const alignCheck = await evalTv(`(() => {
         const cw = window.chartWidgetCollection.activeChartWidget.value();
         const ts = cw.model().model().timeScale();
@@ -949,23 +1087,53 @@ async function run() {
         const xByTpi = typeof tpi === 'number' ? ts.indexToCoordinate(tpi) : null;
         const xByIdx = ts.indexToCoordinate(${firstBox.leftIndex});
         const vpTpi = ts.timePointToIndex(${pocLine.x1Time});
+        const vwapTpi = ts.timePointToIndex(${vwapLastPt.xTime});
+        const donchianTpi = ts.timePointToIndex(${donchianLastPt.xTime});
+        const avwapTpi = ts.timePointToIndex(${avwapAnchorPt.xTime});
+        const sessTpi = ts.timePointToIndex(${sessLine.x1Time});
         return {
           tpi,
           expectedIdx: ${firstBox.leftIndex},
           vpTpi,
           vpExpectedIdx: ${pocLine.x1Index},
+          vwapTpi,
+          vwapExpectedIdx: ${vwapLastPt.xIndex},
+          donchianTpi,
+          donchianExpectedIdx: ${donchianLastPt.xIndex},
+          avwapTpi,
+          avwapExpectedIdx: ${avwapAnchorPt.xIndex},
+          sessTpi,
+          sessExpectedIdx: ${sessLine.x1Index},
           xByTpi,
           xByIdx,
           driftPx: (typeof xByTpi === 'number' && typeof xByIdx === 'number') ? Math.abs(xByTpi - xByIdx) : 999
         };
       })()`);
       assert(
-        alignCheck.tpi === firstBox.leftIndex && alignCheck.vpTpi === pocLine.x1Index && alignCheck.driftPx < 0.05,
+        alignCheck.tpi === firstBox.leftIndex &&
+          alignCheck.vpTpi === pocLine.x1Index &&
+          alignCheck.vwapTpi === vwapLastPt.xIndex &&
+          alignCheck.donchianTpi === donchianLastPt.xIndex &&
+          alignCheck.avwapTpi === avwapAnchorPt.xIndex &&
+          alignCheck.sessTpi === sessLine.x1Index &&
+          alignCheck.driftPx < 0.05,
         `${label}: X-axis drift detected! ${JSON.stringify(alignCheck)}`
       );
 
       const legendKey = (prim.legendValues || []).map((v) => `${v.label}:${v.value}`).join('|');
       const vpLegendKey = (vpPrim.legendValues || []).map((v) => `${v.label}:${v.value}`).join('|');
+      const vwapLegendKey = (vwapPrim.legendValues || [])
+        .map((v) => (v.label ? `${v.label}:${v.value}` : v.value))
+        .join('|');
+      const donchianLegendKey = (donchianPrim.legendValues || [])
+        .map((v) => `${v.label}:${v.value}`)
+        .join('|');
+      const avwapLegendKey = (avwapPrim.legendValues || [])
+        .map((v) => `${v.label}:${v.value}`)
+        .join('|');
+      const sessionsLegendKey = (sessionsPrim.legendValues || [])
+        .map((v) => `${v.label}:${v.value}`)
+        .join('|');
       const hlKey = prim.labels
         .filter((l) => l.text.includes('High') || l.text.includes('Low'))
         .map((l) => `${l.text}@${l.yPrice.toFixed(3)}`)
@@ -975,6 +1143,10 @@ async function run() {
         barsCount: data.bars.length,
         legendKey,
         vpLegendKey,
+        vwapLegendKey,
+        donchianLegendKey,
+        avwapLegendKey,
+        sessionsLegendKey,
         hlKey,
         topOb: {
           leftTime: firstBox.leftTime,
@@ -985,25 +1157,37 @@ async function run() {
       };
     };
 
-    // Scenario A: Fresh 1h (60m) with EMA50 present
+    // Scenario 0: 4H (240m) verifies Weekly Auto-Anchor + naked weekly rays + Donchian 3-line channel
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('240'); })()`);
+    await sleep(1200);
+    const on4h = await computeAndVerifySmcOnLiveChart('Auto-Weekly 4h', '240', 400);
+    assert(on4h.vwapLegendKey.startsWith('W|'), `Expected Weekly anchor on 4h, got ${on4h.vwapLegendKey}`);
+
+    // Scenario A: Fresh 1h (60m) with EMA50 present (Auto-Daily Anchor)
     await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('60'); })()`);
     await sleep(1200);
-    const fresh60 = await computeAndVerifySmcOnLiveChart('Fresh 60m', '60');
+    const fresh60 = await computeAndVerifySmcOnLiveChart('Fresh 60m', '60', 500);
+    assert(fresh60.vwapLegendKey.startsWith('D|'), `Expected Daily anchor on 1h, got ${fresh60.vwapLegendKey}`);
 
     // Capture 60m snapshot (with EMA50 + drawings) for persisted reload test
     const snap60Resp = await evalPage(`window.sendToIframe('deplyze:chart-capture')`);
     assert(snap60Resp?.snapshot, 'Failed to capture 60m snapshot for SMC reload test');
     const snap60Json = JSON.stringify(snap60Resp.snapshot);
 
-    // Scenario B: Timeframe switch round-trip (60 -> 15 -> 60)
+    // Scenario B: Timeframe switch round-trip (4h -> 1h -> 15m -> 5m -> 1h)
     await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('15'); })()`);
     await sleep(1200);
-    const on15m = await computeAndVerifySmcOnLiveChart('Switched 15m', '15');
-    assert(on15m.barsCount >= 350, `Expected warmed 15m bars, got ${on15m.barsCount}`);
+    const on15m = await computeAndVerifySmcOnLiveChart('Switched 15m', '15', 500);
+    assert(on15m.barsCount >= 500, `Expected warmed 15m bars, got ${on15m.barsCount}`);
+
+    await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('5'); })()`);
+    await sleep(1200);
+    const on5m = await computeAndVerifySmcOnLiveChart('Switched 5m', '5', 500);
+    assert(on5m.barsCount >= 500, `Expected warmed 5m bars, got ${on5m.barsCount}`);
 
     await evalTv(`(() => { window.chartWidgetCollection.activeChartWidget.value().model().mainSeries().setInterval('60'); })()`);
     await sleep(1200);
-    const afterRoundTrip60 = await computeAndVerifySmcOnLiveChart('Round-trip 60m', '60');
+    const afterRoundTrip60 = await computeAndVerifySmcOnLiveChart('Round-trip 60m', '60', 500);
     assert(
       afterRoundTrip60.legendKey === fresh60.legendKey,
       `TF round-trip legend mismatch: fresh=${fresh60.legendKey} vs roundTrip=${afterRoundTrip60.legendKey}`
@@ -1011,6 +1195,22 @@ async function run() {
     assert(
       afterRoundTrip60.vpLegendKey === fresh60.vpLegendKey,
       `TF round-trip VP mismatch: fresh=${fresh60.vpLegendKey} vs roundTrip=${afterRoundTrip60.vpLegendKey}`
+    );
+    assert(
+      afterRoundTrip60.vwapLegendKey === fresh60.vwapLegendKey,
+      `TF round-trip Inst VWAP mismatch: fresh=${fresh60.vwapLegendKey} vs roundTrip=${afterRoundTrip60.vwapLegendKey}`
+    );
+    assert(
+      afterRoundTrip60.donchianLegendKey === fresh60.donchianLegendKey,
+      `TF round-trip Inst Donchian mismatch: fresh=${fresh60.donchianLegendKey} vs roundTrip=${afterRoundTrip60.donchianLegendKey}`
+    );
+    assert(
+      afterRoundTrip60.avwapLegendKey === fresh60.avwapLegendKey,
+      `TF round-trip Auto AVWAP mismatch: fresh=${fresh60.avwapLegendKey} vs roundTrip=${afterRoundTrip60.avwapLegendKey}`
+    );
+    assert(
+      afterRoundTrip60.sessionsLegendKey === fresh60.sessionsLegendKey,
+      `TF round-trip Sessions & Levels mismatch: fresh=${fresh60.sessionsLegendKey} vs roundTrip=${afterRoundTrip60.sessionsLegendKey}`
     );
     assert(
       afterRoundTrip60.hlKey === fresh60.hlKey,
@@ -1031,7 +1231,7 @@ async function run() {
     );
     assert(restore60Resp?.ok, `SMC reload restore failed: ${restore60Resp?.error}`);
     await sleep(1400);
-    const afterReload60 = await computeAndVerifySmcOnLiveChart('Reloaded 60m', '60');
+    const afterReload60 = await computeAndVerifySmcOnLiveChart('Reloaded 60m', '60', 500);
     assert(
       afterReload60.legendKey === fresh60.legendKey,
       `Reload legend mismatch: fresh=${fresh60.legendKey} vs reloaded=${afterReload60.legendKey}`
@@ -1039,6 +1239,22 @@ async function run() {
     assert(
       afterReload60.vpLegendKey === fresh60.vpLegendKey,
       `Reload VP mismatch: fresh=${fresh60.vpLegendKey} vs reloaded=${afterReload60.vpLegendKey}`
+    );
+    assert(
+      afterReload60.vwapLegendKey === fresh60.vwapLegendKey,
+      `Reload Inst VWAP mismatch: fresh=${fresh60.vwapLegendKey} vs reloaded=${afterReload60.vwapLegendKey}`
+    );
+    assert(
+      afterReload60.donchianLegendKey === fresh60.donchianLegendKey,
+      `Reload Inst Donchian mismatch: fresh=${fresh60.donchianLegendKey} vs reloaded=${afterReload60.donchianLegendKey}`
+    );
+    assert(
+      afterReload60.avwapLegendKey === fresh60.avwapLegendKey,
+      `Reload Auto AVWAP mismatch: fresh=${fresh60.avwapLegendKey} vs reloaded=${afterReload60.avwapLegendKey}`
+    );
+    assert(
+      afterReload60.sessionsLegendKey === fresh60.sessionsLegendKey,
+      `Reload Sessions & Levels mismatch: fresh=${fresh60.sessionsLegendKey} vs reloaded=${afterReload60.sessionsLegendKey}`
     );
     assert(
       afterReload60.hlKey === fresh60.hlKey,
@@ -1050,9 +1266,63 @@ async function run() {
     );
 
     recordCheck(
-      'SMC + VP Fixed Range parity (fresh vs 60->15->60 vs persisted reload + 0px X-drift)',
+      '6-Indicator parity (SMC + VP + VWAP + Donchian + AVWAP + Sessions · 4h->1h->15m->5m->1h vs reload + 0px X-drift)',
       true,
-      `SMC(${fresh60.legendKey}) · VP(${fresh60.vpLegendKey}) · drift=0px`
+      `1H Sessions(${fresh60.sessionsLegendKey}) · AVWAP(${fresh60.avwapLegendKey}) · drift=0px`
+    );
+
+    // 12. Chart Popover Detection (#overlap-manager-root) & Unified Native Legend Collapse Toggle
+    const uiIdle = await evalPage(`window.__hostState.lastUiState`);
+    assert(
+      uiIdle && uiIdle.hasNativeToggler === true && uiIdle.legendCollapsed === false && uiIdle.popoverRects.length === 0,
+      `Expected idle TV UI state (hasNativeToggler=true, legendCollapsed=false, popoverRects=[]), got ${JSON.stringify(uiIdle)}`
+    );
+
+    // Click native 'Hide indicators legend' chevron -> must collapse unified legend
+    await evalTv(`(() => { document.querySelector('[data-qa-id="legend-toggler"]').click(); })()`);
+    await sleep(300);
+    const uiCollapsed = await evalPage(`window.__hostState.lastUiState`);
+    assert(
+      uiCollapsed && uiCollapsed.legendCollapsed === true,
+      `Expected legendCollapsed=true after clicking native chevron, got ${JSON.stringify(uiCollapsed)}`
+    );
+
+    // Click native 'Show indicators legend' chevron -> must expand unified legend back
+    await evalTv(`(() => { document.querySelector('[data-qa-id="legend-toggler"]').click(); })()`);
+    await sleep(300);
+    const uiExpanded = await evalPage(`window.__hostState.lastUiState`);
+    assert(
+      uiExpanded && uiExpanded.legendCollapsed === false,
+      `Expected legendCollapsed=false after second click, got ${JSON.stringify(uiExpanded)}`
+    );
+
+    // Open top Timeframe dropdown -> must report non-empty popoverRects covering the dropdown
+    await evalTv(`(() => {
+      const btn = document.querySelector('#header-toolbar-intervals button[aria-haspopup], #header-toolbar-intervals [data-role="button"]');
+      if (btn) btn.click();
+    })()`);
+    await sleep(350);
+    const uiTfOpen = await evalPage(`window.__hostState.lastUiState`);
+    assert(
+      uiTfOpen && Array.isArray(uiTfOpen.popoverRects) && uiTfOpen.popoverRects.length >= 1,
+      `Expected non-empty popoverRects when timeframe dropdown is open, got ${JSON.stringify(uiTfOpen)}`
+    );
+
+    // Close dropdown via Escape -> popoverRects must clear back to []
+    await evalTv(`(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    })()`);
+    await sleep(350);
+    const uiTfClosed = await evalPage(`window.__hostState.lastUiState`);
+    assert(
+      uiTfClosed && Array.isArray(uiTfClosed.popoverRects) && uiTfClosed.popoverRects.length === 0,
+      `Expected popoverRects=[] after closing dropdown, got ${JSON.stringify(uiTfClosed)}`
+    );
+
+    recordCheck(
+      'Popover layering detection & unified native legend toggle',
+      true,
+      `toggler=true, collapse/expand synced, TF menu rect=${JSON.stringify(uiTfOpen.popoverRects[0])}`
     );
 
     console.log(`\nALL ${checks.length} CHECKS PASSED.`);

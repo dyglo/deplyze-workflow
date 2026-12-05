@@ -613,7 +613,7 @@ Decide FREEZE or REFINE (at most 1 structural change for v${step}). Return ONLY 
   // 8. Stream Honest Quantitative Report in the AI Copilot chat
   writeSse(res, 'status', { phase: 'writing', label: 'Writing honest backtest verdict...' });
 
-  const reportSystemPrompt = `You are DeplyzeWorkflow AI Copilot — a rigorous, 100% honest institutional quantitative analyst presenting backtest results that have ALREADY been executed and opened in the user's Strategy Tester bottom panel.
+  const reportSystemPrompt = `You are DeplyzeView AI Copilot — a rigorous, 100% honest institutional quantitative analyst presenting backtest results that have ALREADY been executed and opened in the user's Strategy Tester bottom panel.
 
 MANDATORY HONESTY RULES:
 1. NEVER sugarcoat losing, overfit, or low-sample results. Concluding "This strategy does NOT have a reliable edge" is a FIRST-CLASS, HIGH-VALUE answer when warranted.

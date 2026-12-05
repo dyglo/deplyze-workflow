@@ -380,7 +380,7 @@ export async function getSymbolSeasonalsPayload(rawSymbol: string): Promise<Symb
 
   try {
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeWorkflow/0.1.14' },
+      headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeView/0.1.38' },
       signal: controller.signal
     });
     if (!res.ok) {

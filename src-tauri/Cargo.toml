@@ -1,12 +1,12 @@
 [package]
-name = "deplyzeworkflow"
-version = "0.1.37"
-description = "DeplyzeWorkflow desktop trading and workflow app"
+name = "deplyzeview"
+version = "0.1.38"
+description = "DeplyzeView desktop trading workstation"
 authors = ["dyglo"]
 edition = "2021"
 
 [lib]
-name = "deplyzeworkflow_lib"
+name = "deplyzeview_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

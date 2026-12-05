@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-const BACKUP_DIR_NAME: &str = "DeplyzeWorkflow-Backup";
+const BACKUP_DIR_NAME: &str = "DeplyzeView-Backup";
 const PRE_RESTORE_DIR_NAME: &str = ".pre-restore-backup";
 const MAX_PRE_RESTORE_SNAPSHOTS: usize = 3;
 const MANIFEST_NAME: &str = "manifest.json";
@@ -468,7 +468,7 @@ pub fn inspect_folder_backup(source_dir: &Path) -> Result<Option<FolderBackupInf
     if manifest_path.is_file() {
         if let Ok(raw) = fs::read_to_string(&manifest_path) {
             if let Ok(parsed) = serde_json::from_str::<BackupManifest>(&raw) {
-                if parsed.app != "DeplyzeWorkflow" {
+                if parsed.app != "DeplyzeView" && parsed.app != "DeplyzeWorkflow" {
                     return Ok(None);
                 }
                 created_at = Some(parsed.created_at);
@@ -531,7 +531,7 @@ pub fn sync_root_to_folder(app_root: &Path, target_dir: &Path) -> Result<SyncRes
     let canon_app = fs::canonicalize(app_root).unwrap_or_else(|_| app_root.to_path_buf());
     let canon_target = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
     if canon_target.starts_with(&canon_app) {
-        return Err("Cannot sync inside DeplyzeWorkflow's own app data folder".to_string());
+        return Err("Cannot sync inside DeplyzeView's own app data folder".to_string());
     }
 
     let backup_root = target_dir.join(BACKUP_DIR_NAME);
@@ -599,7 +599,7 @@ pub fn sync_root_to_folder(app_root: &Path, target_dir: &Path) -> Result<SyncRes
 
     let synced_at = now_iso_utc();
     let manifest = BackupManifest {
-        app: "DeplyzeWorkflow".to_string(),
+        app: "DeplyzeView".to_string(),
         format_version: 1,
         created_at: synced_at.clone(),
         file_count: src_files.len(),
@@ -645,15 +645,15 @@ pub fn restore_root_from_folder(
         let raw = fs::read_to_string(&manifest_path)
             .map_err(|e| format!("Failed to read backup manifest: {e}"))?;
         let parsed: BackupManifest = serde_json::from_str(&raw)
-            .map_err(|e| format!("Invalid DeplyzeWorkflow manifest.json: {e}"))?;
-        if parsed.app != "DeplyzeWorkflow" {
-            return Err("Folder backup is not a DeplyzeWorkflow backup".to_string());
+            .map_err(|e| format!("Invalid DeplyzeView manifest.json: {e}"))?;
+        if parsed.app != "DeplyzeView" && parsed.app != "DeplyzeWorkflow" {
+            return Err("Folder backup is not a DeplyzeView backup".to_string());
         }
     }
 
     let files = collect_all_backup_files(&backup_root)?;
     if files.is_empty() {
-        return Err("Backup folder contains no DeplyzeWorkflow data files".to_string());
+        return Err("Backup folder contains no DeplyzeView data files".to_string());
     }
 
     create_pre_restore_snapshot(app_root);
@@ -691,7 +691,7 @@ pub fn write_backup_zip(app_root: &Path, zip_path: &Path) -> Result<ZipExportRes
 
     let created_at = now_iso_utc();
     let manifest = BackupManifest {
-        app: "DeplyzeWorkflow".to_string(),
+        app: "DeplyzeView".to_string(),
         format_version: 1,
         created_at: created_at.clone(),
         file_count: files.len(),
@@ -772,8 +772,8 @@ pub fn extract_backup_zip(app_root: &Path, zip_path: &Path) -> Result<RestoreRes
                 .map_err(|e| format!("Failed to read archive manifest: {e}"))?;
             let parsed: BackupManifest = serde_json::from_str(&raw)
                 .map_err(|e| format!("Invalid archive manifest.json: {e}"))?;
-            if parsed.app != "DeplyzeWorkflow" {
-                return Err("Selected zip is not a DeplyzeWorkflow backup".to_string());
+            if parsed.app != "DeplyzeView" && parsed.app != "DeplyzeWorkflow" {
+                return Err("Selected zip is not a DeplyzeView backup".to_string());
             }
             has_valid_manifest = true;
             continue;
@@ -785,7 +785,7 @@ pub fn extract_backup_zip(app_root: &Path, zip_path: &Path) -> Result<RestoreRes
     }
 
     if !has_valid_manifest && allowed_indices.is_empty() {
-        return Err("Selected zip does not look like a DeplyzeWorkflow backup".to_string());
+        return Err("Selected zip does not look like a DeplyzeView backup".to_string());
     }
     if allowed_indices.is_empty() {
         return Err("Backup archive contains no restorable workspace files".to_string());
@@ -873,11 +873,11 @@ pub async fn cloud_restore_from_folder(
 pub async fn cloud_export_zip(app: AppHandle) -> Result<Option<ZipExportResult>, String> {
     let root = app_data_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let default_name = format!("DeplyzeWorkflow-Backup-{}.zip", today_date_utc());
+        let default_name = format!("DeplyzeView-Backup-{}.zip", today_date_utc());
         let picked = rfd::FileDialog::new()
-            .set_title("Export DeplyzeWorkflow Backup")
+            .set_title("Export DeplyzeView Backup")
             .set_file_name(&default_name)
-            .add_filter("DeplyzeWorkflow Backup", &["zip"])
+            .add_filter("DeplyzeView Backup", &["zip"])
             .save_file();
         let Some(dest) = picked else {
             return Ok(None);
@@ -893,8 +893,8 @@ pub async fn cloud_import_zip(app: AppHandle) -> Result<Option<RestoreResult>, S
     let root = app_data_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let picked = rfd::FileDialog::new()
-            .set_title("Restore DeplyzeWorkflow Backup (.zip)")
-            .add_filter("DeplyzeWorkflow Backup", &["zip"])
+            .set_title("Restore DeplyzeView Backup (.zip)")
+            .add_filter("DeplyzeView Backup", &["zip"])
             .pick_file();
         let Some(src) = picked else {
             return Ok(None);

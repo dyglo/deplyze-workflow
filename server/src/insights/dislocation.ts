@@ -709,7 +709,7 @@ async function fetchYahooSeries(
     try {
       const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?range=${range}&interval=${interval}&includePrePost=true`;
       const res = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeWorkflow/0.1.20' },
+        headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeView/0.1.38' },
         signal: controller.signal
       });
       if (!res.ok) return [];

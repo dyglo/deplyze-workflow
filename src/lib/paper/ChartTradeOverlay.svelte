@@ -26,6 +26,13 @@
   } from './store';
   import type { PaperLedgerState, PaperLiveQuote, PaperPosition } from './types';
 
+  interface TvPopoverRect {
+    l: number;
+    t: number;
+    r: number;
+    b: number;
+  }
+
   interface Props {
     theme: 'dark' | 'light';
     symbol: string;
@@ -33,6 +40,7 @@
     interval?: string;
     leftToolbarCollapsed?: boolean;
     legendSlot?: { top: number; left: number } | null;
+    popoverRects?: TvPopoverRect[];
     onDockOffsetChange?: (offsetPx: number) => void;
     onRequestClosePosition: (position: PaperPosition) => void;
     onRequestModifyPosition: (position: PaperPosition, focusField?: 'tp' | 'sl' | null) => void;
@@ -45,6 +53,7 @@
     interval = '1H',
     leftToolbarCollapsed = false,
     legendSlot = null,
+    popoverRects = [],
     onDockOffsetChange,
     onRequestClosePosition,
     onRequestModifyPosition
@@ -125,6 +134,23 @@
 
   const dockTopPx = $derived(legendSlot ? legendSlot.top : 70);
   const dockLeftPx = $derived(legendSlot ? legendSlot.left : leftToolbarCollapsed ? 14 : 61);
+
+  const dockClipPath = $derived.by(() => {
+    if (!popoverRects || popoverRects.length === 0) return '';
+    const holes: string[] = [];
+    for (const p of popoverRects) {
+      const x1 = Math.round(p.l - dockLeftPx - 1);
+      const y1 = Math.round(p.t - dockTopPx - 1);
+      const x2 = Math.round(p.r - dockLeftPx + 1);
+      const y2 = Math.round(p.b - dockTopPx + 1);
+      if (x2 <= -8 || y2 <= -8) continue;
+      holes.push(`M${x1} ${y1} H${x2} V${y2} H${x1} Z`);
+    }
+    if (holes.length === 0) return '';
+    return `path(evenodd, "M-16 -16 H4000 V4000 H-16 Z ${holes.join(' ')}")`;
+  });
+
+  const hasOpenPopover = $derived(Boolean(popoverRects && popoverRects.length > 0));
 
   let lastReportedDockPx = -1;
   $effect(() => {
@@ -616,6 +642,7 @@
       class:collapsed={pillsCollapsed}
       style:top="{dockTopPx}px"
       style:left="{dockLeftPx}px"
+      style:clip-path={dockClipPath || undefined}
     >
       <div class="bs-row">
         {#if !pillsCollapsed}
@@ -716,7 +743,7 @@
       {@const slBoxTop = Math.min(entryY, slY)}
       {@const slBoxHeight = Math.abs(slY - entryY)}
 
-      <div class="y-canvas-layer" class:long={isLong} class:short={!isLong}>
+      <div class="y-canvas-layer" class:long={isLong} class:short={!isLong} class:popover-pass-through={hasOpenPopover}>
         <!-- Shaded Green Take Profit Zone (between Entry Y and TP Y) -->
         {#if displayTp !== null && tpBoxHeight > 2}
           <div
@@ -1687,5 +1714,10 @@
     font-weight: 600;
     white-space: nowrap;
     pointer-events: none;
+  }
+
+  .y-canvas-layer.popover-pass-through,
+  .y-canvas-layer.popover-pass-through * {
+    pointer-events: none !important;
   }
 </style>

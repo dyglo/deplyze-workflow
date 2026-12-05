@@ -947,7 +947,7 @@ async function fireNotification(d: NotificationDispatch): Promise<void> {
         payload: {
           content: summaryText,
           text: summaryText,
-          source: 'DeplyzeWorkflow',
+          source: 'DeplyzeView',
           title: d.title,
           message: d.body,
           symbol: d.matchedFullSymbol,

@@ -97,7 +97,7 @@ async function fetchFredSeriesPoints(seriesId: string, limit = 10): Promise<Fred
   try {
     const res = await fetch(url, {
       headers: {
-        'User-Agent': 'DeplyzeWorkflow-API/0.1.7',
+        'User-Agent': 'DeplyzeView-API/0.1.38',
         Accept: 'application/json'
       },
       signal: controller.signal

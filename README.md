@@ -1,4 +1,4 @@
-# DeplyzeWorkflow
+# DeplyzeView
 
 A Tauri 2 desktop charting and trading workflow app built with Svelte 5, Vite, TypeScript, and Rust, paired with a Node.js/TypeScript backend API for right-sidebar workspace features (economic calendar, tasks, notes, and alerts).
 
@@ -31,7 +31,7 @@ npm run build
 npm run tauri:build
 ```
 
-The built executable (`deplyzeworkflow.exe`) and Windows installer (`DeplyzeWorkflow`) are written under `src-tauri/target/release/` and `src-tauri/target/release/bundle/`.
+The built executable (`deplyzeview.exe`) and Windows installer (`DeplyzeView`) are written under `src-tauri/target/release/` and `src-tauri/target/release/bundle/`.
 
 ## Backend API (`server/`)
 

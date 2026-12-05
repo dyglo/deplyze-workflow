@@ -470,7 +470,7 @@ pub async fn chart_state_list(app: AppHandle) -> Result<Vec<String>, String> {
 const APP_AUMID: &str = "com.deplyze.workflow";
 
 #[cfg(target_os = "windows")]
-const APP_DISPLAY_NAME: &str = "DeplyzeWorkflow";
+const APP_DISPLAY_NAME: &str = "DeplyzeView";
 
 #[cfg(target_os = "windows")]
 static APP_ICON_PNG: &[u8] = include_bytes!("../icons/128x128@2x.png");
@@ -511,8 +511,8 @@ fn write_reg_sz(
     Ok(())
 }
 
-/// Ensures Windows recognizes `com.deplyze.workflow` with display name "DeplyzeWorkflow" and
-/// our app icon so native Windows toasts display "DeplyzeWorkflow" instead of "Windows PowerShell".
+/// Ensures Windows recognizes `com.deplyze.workflow` with display name "DeplyzeView" and
+/// our app icon so native Windows toasts display "DeplyzeView" instead of "Windows PowerShell".
 #[cfg(target_os = "windows")]
 pub fn ensure_windows_aumid(app: &AppHandle) -> bool {
     *AUMID_READY.get_or_init(|| {

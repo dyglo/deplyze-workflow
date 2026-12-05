@@ -47,9 +47,23 @@
     onRangeActiveChange
   }: Props = $props();
 
+  interface TvPopoverRect {
+    l: number;
+    t: number;
+    r: number;
+    b: number;
+  }
+
+  interface PaneTvUiState {
+    hasNativeToggler: boolean;
+    legendCollapsed: boolean;
+    popoverRects: TvPopoverRect[];
+  }
+
   const layout = $derived(getLayoutById(layoutId));
   let gridEl: HTMLDivElement | undefined = $state();
   let paneLegendSlots = $state<Record<number, { top: number; left: number }>>({});
+  let paneTvUiState = $state<Record<number, PaneTvUiState>>({});
   // Plain Maps (NOT $state): updated from child $effect callbacks and never rendered in the
   // template, so mutating them must never feed back into ChartTradeOverlay's reactive graph.
   const panePaperOffsets = new Map<number, number>();
@@ -136,7 +150,7 @@
       if (
         !d ||
         typeof d !== 'object' ||
-        (d.type !== 'deplyze:legend-slot' && d.type !== 'deplyze:tv-ready')
+        (d.type !== 'deplyze:legend-slot' && d.type !== 'deplyze:tv-ready' && d.type !== 'deplyze:tv-ui-state')
       ) {
         return;
       }
@@ -150,6 +164,30 @@
         if (iframe && iframe.contentWindow === e.source) {
           const idx = Number(paneEl.dataset.paneIndex);
           if (!Number.isFinite(idx)) return;
+          if (d.type === 'deplyze:tv-ui-state') {
+            const rawRects = Array.isArray(d.popoverRects) ? d.popoverRects : [];
+            const popoverRects: TvPopoverRect[] = [];
+            for (const rr of rawRects) {
+              if (
+                rr &&
+                typeof rr.l === 'number' &&
+                typeof rr.t === 'number' &&
+                typeof rr.r === 'number' &&
+                typeof rr.b === 'number'
+              ) {
+                popoverRects.push({ l: rr.l, t: rr.t, r: rr.r, b: rr.b });
+              }
+            }
+            paneTvUiState = {
+              ...paneTvUiState,
+              [idx]: {
+                hasNativeToggler: Boolean(d.hasNativeToggler),
+                legendCollapsed: Boolean(d.legendCollapsed),
+                popoverRects
+              }
+            };
+            return;
+          }
           if (top !== null && left !== null) {
             const cur = paneLegendSlots[idx];
             if (!cur || cur.top !== top || cur.left !== left) {
@@ -267,6 +305,7 @@
         interval={paneInterval}
         leftToolbarCollapsed={idx > 0}
         legendSlot={paneLegendSlots[idx] ?? null}
+        popoverRects={paneTvUiState[idx]?.popoverRects ?? []}
         onDockOffsetChange={(px) => handlePaneDockOffset(idx, px)}
         onRequestClosePosition={(pos) => onRequestClosePosition?.(pos)}
         onRequestModifyPosition={(pos, field) => onRequestModifyPosition?.(pos, field)}
@@ -278,6 +317,9 @@
         leftToolbarCollapsed={idx > 0}
         legendSlot={paneLegendSlots[idx] ?? null}
         topOffsetPx={panePaperOffsetState[idx] ?? 0}
+        popoverRects={paneTvUiState[idx]?.popoverRects ?? []}
+        hasNativeToggler={paneTvUiState[idx]?.hasNativeToggler ?? false}
+        nativeLegendCollapsed={paneTvUiState[idx]?.legendCollapsed ?? false}
         onHeightChange={(h) => handlePaneBuiltinLegendHeight(idx, h)}
       />
 

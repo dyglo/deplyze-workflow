@@ -587,7 +587,7 @@ async function fetchBatchFromTv(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'DeplyzeWorkflow-Screener/0.1.21'
+        'User-Agent': 'DeplyzeView-Screener/0.1.38'
       },
       body: JSON.stringify({
         symbols: { tickers },

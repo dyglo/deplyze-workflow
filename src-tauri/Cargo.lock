@@ -782,8 +782,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "deplyzeworkflow"
-version = "0.1.37"
+name = "deplyzeview"
+version = "0.1.38"
 dependencies = [
  "base64 0.22.1",
  "image",

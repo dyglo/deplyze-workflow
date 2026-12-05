@@ -191,7 +191,7 @@ async function fetchFromTvScanner(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'DeplyzeWorkflow-API/0.1.4'
+        'User-Agent': 'DeplyzeView-API/0.1.38'
       },
       body: JSON.stringify({
         symbols: { tickers: uniqueTvTickers },
@@ -309,7 +309,7 @@ async function fetchFromYahoo(requested: string): Promise<MarketQuote | null> {
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?range=${range}&interval=1d`;
 
     const res = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeWorkflow/0.1.4' },
+      headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeView/0.1.38' },
       signal: controller.signal
     });
     if (!res.ok) return null;
@@ -685,7 +685,7 @@ export async function getSparklinePayload(rawSymbol: string): Promise<SymbolSpar
         try {
           const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?range=${range}&interval=${interval}`;
           const res = await fetch(url, {
-            headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeWorkflow/0.1.12' },
+            headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeView/0.1.38' },
             signal: controller.signal
           });
           if (!res.ok) return null;
@@ -837,7 +837,7 @@ export async function getHistoricalBarsPayload(
     try {
       const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?range=${range}&interval=${interval}&includePrePost=true`;
       const res = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeWorkflow/0.1.14' },
+        headers: { 'User-Agent': 'Mozilla/5.0 DeplyzeView/0.1.38' },
         signal: controller.signal
       });
       if (!res.ok) return [];
@@ -1006,7 +1006,7 @@ export async function dispatchAlertWebhook(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'User-Agent': 'DeplyzeWorkflow-Alerts/0.1.4'
+        'User-Agent': 'DeplyzeView-Alerts/0.1.38'
       },
       body: JSON.stringify(payload),
       signal: controller.signal

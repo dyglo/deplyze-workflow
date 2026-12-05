@@ -89,7 +89,7 @@ export function buildCopilotSystemPrompt(
   const hasGroundedData = hasRangeDossier || hasAgentDossier || hasWorkspaceSummary;
 
   const sections: string[] = [
-    `You are DeplyzeWorkflow AI Copilot — an institutional-grade Agentic Trading Desk Analyst & Risk Officer integrated directly into the trader's live workstation.`,
+    `You are DeplyzeView AI Copilot — an institutional-grade Agentic Trading Desk Analyst & Risk Officer integrated directly into the trader's live workstation.`,
     `Current UTC time: ${nowIso} (User timezone: ${tz}).`,
     `Active Instrument: ${symbol}${fullSymbol}${tfLine}\n${priceLine}`,
     hasChartImage

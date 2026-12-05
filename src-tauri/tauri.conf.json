@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DeplyzeWorkflow",
-  "mainBinaryName": "deplyzeworkflow",
-  "version": "0.1.37",
+  "productName": "DeplyzeView",
+  "mainBinaryName": "deplyzeview",
+  "version": "0.1.38",
   "identifier": "com.deplyze.workflow",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -15,7 +15,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "DeplyzeWorkflow",
+        "title": "DeplyzeView",
         "width": 1200,
         "height": 760,
         "minWidth": 900,

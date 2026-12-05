@@ -103,7 +103,7 @@ function deepClone<T>(val: T): T {
 }
 
 /**
- * Builds a compact, live snapshot of the user's entire DeplyzeWorkflow workstation
+ * Builds a compact, live snapshot of the user's entire DeplyzeView workstation
  * (tabs/panes, watchlists, active alerts, Paper Ledger positions & equity, Playbook edge stats,
  * unchecked pre-trade rules, and saved strategies) so the Agent can think & act with zero guesswork.
  */
